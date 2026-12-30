@@ -6,7 +6,7 @@ A design canvas for you and your agents, in one Cloudflare Worker.
 
 Early version, things may break or change.
 
-<!-- FILM: goes here on the day the repo is public. GitHub shows an uploaded video to everyone only then. -->
+https://github.com/user-attachments/assets/2f8799bb-7c46-45f7-8ddb-054bc47dcd7c
 
 Your agent makes designs in HTML and CSS and looks at what it made. You see them live, move things around, change words and colours, and leave notes for the agent. On your computer or your phone.
 
