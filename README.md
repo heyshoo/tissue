@@ -108,9 +108,9 @@ If a tool says "napkin-canvas", that is the engine's own name. It is the same bo
 Measured in December 2026 on a deployed Tissue, from India.
 
 - **About 200 KB** to open the app. 0.21 MB with the cache off. Pictures of your designs come on top.
+- **100x smaller,** as the film says, is the first download. The same simple design in both, cache off, on my MacBook: SIGMA about 40 MB, Tissue 0.27. The 24.8 MB in the film is only SIGMA's own code, against 0.21 here. On a second visit it is at most 1.7 MB against 0.18.
 - **About 200 ms** for one changed design, there and back from India. Most of that is the trip, the drawing is around 30 ms. I timed 254 of them at 1920x1080: half came back within 164 ms, the slowest took 488.
 - **About 3 seconds** for 105 designs asked for at once, none of them drawn before. 5 runs, 2.2 to 3.6 s.
-- **About 3 seconds** for 98 designs on 5 boards, all at once. One board after the other took 9.
 - **About 1 second** for a PDF of 100 designs. 0.5 to 1.4 s.
 - **18 MB** uploaded to Cloudflare, 8 MB compressed. The engine is 10.7 of it, the rest is mostly fonts.
 
