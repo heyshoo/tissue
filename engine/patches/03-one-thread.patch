@@ -1,0 +1,53 @@
+--- a/pkg/sk/system.blood
++++ b/pkg/sk/system.blood
+@@ -5,23 +5,14 @@
+ pub fn shared(slot: i32, value: u64) -> u64 needs { Lib } { Lib.shared(slot, value) }
+ /// The same, once somebody has set it; 0 when nobody has after `most_ms`.
+ pub fn shared_wait(slot: i32, most_ms: u64) -> u64 needs { Lib } {
+-    let end = std.perf.now_ns() + most_ms * 1000000
+-    loop {
+-        let v = Lib.shared(slot, 0)
+-        if v != 0 || std.perf.now_ns() >= end { return v }
+-        nap()
+-    }
++    // wasm has one thread and a clock that stands still: nobody else can set it meanwhile
++    let _ = most_ms
++    Lib.shared(slot, 0)
+ }
+ /// True for the first who asks, of four slots of their own.
+ pub fn claim(slot: i32) -> bool needs { Lib } { Lib.claim(slot) != 0 }
+ /// Lets other threads work for a moment.
+-pub fn nap() {
+-    // Unlike a sleep of libc's, a wait for a flag that nobody sets gives the thread's place in the pool to another: with
+-    // one processor that may be the one waited for
+-    let never = std.sync.WaitFlag.new()
+-    let _ = never.wait_timeout(100000)
+-    std.sync.WaitFlag.close(move never)
+-}
++pub fn nap() {}
+ /// Gives large blocks that were freed back to the system, which else stay with the process.
+ pub fn give_back() needs { Lib } { Lib.give_back() }
+ /// On macOS, takes the memory of pixels that are about to be freed: the allocator would keep it. What is in them is gone.
+--- a/pkg/txt/face.blood
++++ b/pkg/txt/face.blood
+@@ -80,7 +80,9 @@
+ /// takes microseconds, and when it holds something else, which no wait changes.
+ priv fn promised_files(raw: u64, most_ms: u64) -> Vec<fonts.Found> {
+     if raw == 0 { return [] }
+-    let end = std.perf.now_ns() + most_ms * 1000000
++    // wasm has one thread: what cannot be read now never can
++    let end = std.perf.now_ns()
++    let _ = most_ms
+     loop {
+         if std.hot.try_with_box<Vec<fonts.Found>, Vec<fonts.Found>>(raw, |d: Vec<fonts.Found>| -> Vec<fonts.Found> { d.clone() }) is .Some(d) { return d }
+         if std.perf.now_ns() >= end { return [] }
+@@ -89,7 +91,8 @@
+ /// A copy of the list that all share; another thread may be making its own just now. One of its own, of the promised `files`,
+ /// when that cannot be had in `most_ms`.
+ priv fn shared_list(raw: u64, files: u64, most_ms: u64) -> fonts.System {
+-    let end = std.perf.now_ns() + most_ms * 1000000
++    // wasm has one thread: what cannot be read now never can
++    let end = std.perf.now_ns()
+     loop {
+         if std.hot.try_with_box<fonts.System, fonts.System>(raw, |s: fonts.System| -> fonts.System { s.clone() }) is .Some(s) { return s }
+         if std.perf.now_ns() >= end { return fonts.System.of_found(promised_files(files, most_ms)) }

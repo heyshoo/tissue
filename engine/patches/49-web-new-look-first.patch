@@ -1,0 +1,15 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index ffdbb12..cc61683 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -64,8 +64,8 @@
+   // The page behind a link that only shows the board: nothing on it changes anything.
+   const READ_ONLY = window.location.pathname === "/s";
+   // The new look: files of worker/look/, which the build puts at the end of this one. Each gets a function of its own, which runs once, before
+-  // the board loads, and may replace functions of this page. Without `?look=new` none of them runs.
+-  const NEW_LOOK = new URLSearchParams(window.location.search).get("look") === "new";
++  // the board loads, and may replace functions of this page. With `?look=old` none of them runs.
++  const NEW_LOOK = new URLSearchParams(window.location.search).get("look") !== "old";
+   const LOOKS = [];
+   let marks = null; // of the new look, worker/look/marks.js: { down, move, up } for the box and for moving several cards
+   if (NEW_LOOK) document.documentElement.setAttribute("data-look", "new");

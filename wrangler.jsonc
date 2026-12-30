@@ -1,0 +1,42 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "tissue",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "upload_source_maps": true,
+  // The token everybody signs in with, 24 characters or more: a secret of the Worker, or in .dev.vars on your own machine.
+  "secrets": { "required": ["TISSUE_TOKEN"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BOARD", "class_name": "Board" },
+      { "name": "INDEX", "class_name": "BoardIndex" }
+    ]
+  },
+  // The bytes of drawn pictures (src/pictures.ts). The Deploy button makes both buckets; otherwise make them first: docs/DEPLOY.md.
+  "r2_buckets": [
+    { "binding": "PICTURES", "bucket_name": "tissue-pictures" },
+    // Uploaded images (src/images.ts). It must have no rule that deletes objects.
+    { "binding": "IMAGES", "bucket_name": "tissue-images" }
+  ],
+  "vars": {
+    // "no": images are copied to IMAGES, and SQLite keeps them all, so an older version of this Worker can still take over.
+    // "yes": SQLite keeps only what was used lately. Not before `tools/images.mjs copy` found no mismatch: docs/DEPLOY.md. Or the ids of single boards, with commas.
+    "IMAGES_LEAVE_SQLITE": "no"
+    // , "PICTURES_URL": "https://tissue-pictures.<subdomain>.workers.dev"
+  },
+  // Visitors' pictures from Cloudflare's cache, once the Worker of wrangler.pictures.jsonc is there, with PICTURES_URL above: docs/DEPLOY.md.
+  // "services": [{ "binding": "FRONT", "service": "tissue-pictures" }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Board", "BoardIndex"] }],
+  // Sign-ins from one address in a minute.
+  "ratelimits": [
+    { "name": "SIGN_INS", "namespace_id": "7461001", "simple": { "limit": 20, "period": 60 } },
+    // View-only links: per address, pictures per address, and per link.
+    { "name": "SHARE_IP", "namespace_id": "7461002", "simple": { "limit": 600, "period": 60 } },
+    { "name": "SHARE_PICTURES", "namespace_id": "7461004", "simple": { "limit": 1500, "period": 60 } },
+    { "name": "SHARE_LINK", "namespace_id": "7461003", "simple": { "limit": 3000, "period": 60 } }
+  ],
+  // A call that hangs ends after 15 s instead of 30.
+  "limits": { "cpu_ms": 15000 },
+  "observability": { "enabled": true, "redact_query_string": true, "traces": { "enabled": true, "head_sampling_rate": 0.05 } }
+}

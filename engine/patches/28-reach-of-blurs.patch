@@ -1,0 +1,102 @@
+diff --git a/pkg/ras/blit.blood b/pkg/ras/blit.blood
+index 96957d8..5e4adee 100644
+--- a/pkg/ras/blit.blood
++++ b/pkg/ras/blit.blood
+@@ -64,6 +64,8 @@ priv struct Blitter {
+     /// same page always ends the same way. Past `most` nothing is drawn any more.
+     work: i64 = 0
+     most: i64 = 9223372036854775807
++    /// How many pixels beyond the canvas count for what is on it: blurs that read what lies there, and it was not drawn.
++    reach: i32 = 0
+     /// What a pixel costs through the pipeline.
+     each: i64 = 1
+     /// Coverage of one row, multiplied by the clip's.
+diff --git a/pkg/ras/blur.blood b/pkg/ras/blur.blood
+index 0a72693..e037926 100644
+--- a/pkg/ras/blur.blood
++++ b/pkg/ras/blur.blood
+@@ -488,8 +488,13 @@ priv fn blur_path(mut s: Scan, mut u: Blurs, mut b: Blitter, mut d: Bitmap, st:
+     if p.verbs.len() == 0 || too_sharp(sigma.to_f64()) { return false }
+     // All of the blur, or tiles of one picture would not agree where they meet. Skia stops at 128; so does a large drawing, for its memory
+     let c = b.rc.box
+-    let m = imin(blur_reach(sigma.to_f64()), imax(128, (1280 - imax(c.r - c.l, c.b - c.t)) / 2))
+-    let .Some(box) = gfx.loose_bounds(p).outset(0.5, 0.5).round_out().intersect(b.rc.box.outset(m, m)) else { return false }
++    let far = blur_reach(sigma.to_f64())
++    let m = imin(far, imax(128, (1280 - imax(c.r - c.l, c.b - c.t)) / 2))
++    let all = gfx.loose_bounds(p).outset(0.5, 0.5).round_out()
++    let box = all.intersect(c.outset(m, m)) ?? gfx.NO_IRECT
++    // Also when nothing of it was near enough: with that much more around it, it is
++    if all.meets(c.outset(far, far)) && (box.height() < all.height() || box.width() < all.width()) { b.reach = imax(b.reach, far - m) }
++    if box.is_empty() { return false }
+     let a = blur_mask(path_mask(mut s, mut u, mut b, st, p, !fill, box, sigma), sigma.to_f64())
+     let n = b.rc.rects.len()
+     if n == 0 { if b.rc.box.intersect(a.box) is .Some(k) { mid_mask(mut b, mut d, st, a.px, a.box, mask_side(a), k) } }
+diff --git a/pkg/ras/canvas.blood b/pkg/ras/canvas.blood
+index 99f8f38..e47d0fb 100644
+--- a/pkg/ras/canvas.blood
++++ b/pkg/ras/canvas.blood
+@@ -44,6 +44,8 @@ const MOST_WORK: i64 = 20000000000
+ const MOST_EACH: i64 = 5000
+ /// Whether drawing took so much work that the rest was left out.
+ pub fn Canvas.gave_up(c: Canvas) -> bool { spent(c.blit) }
++/// How far beyond its edges there is something that would have changed it. Who draws a page in parts draws that much more around each.
++pub fn Canvas.reach(c: Canvas) -> i32 { c.blit.reach }
+ /// How much work it was, about in nanoseconds, and how much it may be.
+ pub fn Canvas.work(c: Canvas) -> i64 { c.blit.work }
+ pub fn Canvas.set_most_work(mut c: Canvas, most: i64) { c.blit.most = most }
+diff --git a/pkg/ras/layer.blood b/pkg/ras/layer.blood
+index ca38342..3f5e8c8 100644
+--- a/pkg/ras/layer.blood
++++ b/pkg/ras/layer.blood
+@@ -275,6 +275,7 @@ priv fn put_backdrop(mut c: Canvas, mut o: Layer, mut f: Fx, st: Store, k: gfx.F
+     let .Some((map, need)) = layer_place(k, g, g.end == 0, c.m, out, .None, small) else { return }
+     let t = Task { map, want: need, src: Shot {} }
+     if !hollow(need) {
++        c.blit.reach = imax(c.blit.reach, reach_of(k, graph_of(mut f.tool, st, k), map, out, small))
+         let .Some(i) = invert44(concat44(o.to_dev, c.world)) else { return }
+         let m = concat44(map.m, i)
+         let .Some(d) = unmap_box(m, need) else { return }
+@@ -304,6 +305,16 @@ priv fn put_backdrop(mut c: Canvas, mut o: Layer, mut f: Fx, st: Store, k: gfx.F
+     }
+     sweep(mut f)
+ }
++/// How far beyond `out` a backdrop's filter reads. A mirrored one asks for its whole region, but sees no more of it than its blurs do.
++priv fn reach_of(k: gfx.Filter, move g: Graph, map: Mapping, out: gfx.IRect, small: Small) -> i32 {
++    for i in 0..g.nodes.len() { if g.nodes[i].work is .Crop { r, .. } { g.nodes[i].work = .Crop { r, tile: gfx.TILE_CLAMP } } }
++    let need = layer_needs(k, g, map, out, .None)
++    if hollow(need) { return 0 }
++    let seen = map_box(map.back, out)
++    let wide = imax(seen.l - need.l, need.r - seen.r).to_f32() / small.x
++    let tall = imax(seen.t - need.t, need.b - seen.b).to_f32() / small.y
++    ceil_int(fmin(fmax(wide, tall), 65536.0))
++}
+ /// Nothing is drawn until the next `restore`.
+ priv fn shut(mut c: Canvas) { take_clip(mut c, box_clip(gfx.NO_IRECT)) }
+ 
+diff --git a/pkg/render/export.blood b/pkg/render/export.blood
+index 4ab5dad..75a05e4 100644
+--- a/pkg/render/export.blood
++++ b/pkg/render/export.blood
+@@ -17,6 +17,8 @@ pub struct ShotResult {
+     pub png: Vec<u8>
+     pub width: u32
+     pub height: u32
++    /// `ras.Canvas.reach`
++    pub reach: i32
+ }
+ 
+ /// Encodes a raster image as RGB when every pixel is opaque and as RGBA otherwise.
+@@ -93,11 +95,12 @@ priv const BAND_BYTES: u64 = 1024 * 1024
+ 
+ /// Encodes an opaque picture and ends it. Its rows are taken some at a time, so there is never a second copy of a large one.
+ priv fn encoded(move c: ras.Canvas, w: i32, h: i32) -> ShotResult needs { sk.Lib } {
++    let reach = c.reach()
+     let p = PngWriter.new(w.to_u32(), h.to_u32(), 3)
+     each_rgb(c, w, h, { rgb => p.rows(rgb) })
+     let png = p.finish({ mut raw => each_rgb(c, w, h, { rgb => push_unfiltered(mut raw, rgb, w.to_u64() * 3) }) })
+     shot.end_canvas(move c)
+-    ShotResult { png, width: w.to_u32(), height: h.to_u32() }
++    ShotResult { png, width: w.to_u32(), height: h.to_u32(), reach }
+ }
+ /// Rows given at a time: few, so that they need no room next to the picture and stay in the processor's cache.
+ priv const RGB_ROWS: i32 = 16

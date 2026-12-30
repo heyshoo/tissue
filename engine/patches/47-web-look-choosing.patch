@@ -1,0 +1,136 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 169d044..dcdb46a 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -67,6 +67,7 @@
+   // the board loads, and may replace functions of this page. Without `?look=new` none of them runs.
+   const NEW_LOOK = new URLSearchParams(window.location.search).get("look") === "new";
+   const LOOKS = [];
++  let marks = null; // of the new look, worker/look/marks.js: { down, move, up } for the box and for moving several cards
+   if (NEW_LOOK) document.documentElement.setAttribute("data-look", "new");
+   // They are told what changed, once for all changes of one turn. A mistake in one must never stop a save or a load.
+   const listeners = [];
+@@ -179,7 +180,8 @@
+     activePointers: new Map(),
+     gesture: null,
+     lastTap: { time: 0, x: 0, y: 0, cardId: null },
+-    deleteUndoStack: [], // on the board: { cards, edges }, { moved } or { added }
++    deleteUndoStack: [], // on the board: { cards, edges }, { moved } or { added }; in the new look { changed } instead of { moved }
++    boardRedo: [], // only in the new look
+     editUndo: [], // inside artboards: { cardId, change }
+     editRedo: [],
+     editQueue: Promise.resolve(),
+@@ -1191,6 +1193,7 @@
+     const sameProject = state.project === projectName && state.cardDom.size > 0;
+     state.selectedIds.clear();
+     state.deleteUndoStack = [];
++    state.boardRedo = [];
+     state.editUndo = [];
+     state.editRedo = [];
+     state.boardReady = false;
+@@ -2505,8 +2508,6 @@
+ 
+   function renderBoard() {
+     const seen = new Set();
+-    const draggingCardId =
+-      state.gesture && state.gesture.type === "cardDrag" ? state.gesture.cardId : null;
+     let artboardTotal = 0;
+ 
+     for (const card of state.cards) {
+@@ -2525,9 +2526,8 @@
+         }
+       }
+ 
+-      const drawX = draggingCardId === card.id ? state.gesture.curX : card.x;
+-      const drawY = draggingCardId === card.id ? state.gesture.curY : card.y;
+-      el.style.transform = `translate(${drawX}px, ${drawY}px)`;
++      const at = cardLiveRect(card);
++      el.style.transform = `translate(${at.x}px, ${at.y}px)`;
+       el.style.width = `${Math.max(card.w || 160, 1)}px`;
+       el.style.height = `${Math.max(card.h || 80, 1)}px`;
+ 
+@@ -2939,8 +2939,13 @@
+   }
+ 
+   function cardLiveRect(card) {
+-    if (state.gesture && state.gesture.type === "cardDrag" && state.gesture.cardId === card.id) {
+-      return { x: state.gesture.curX, y: state.gesture.curY, w: card.w, h: card.h };
++    const g = state.gesture;
++    if (g && g.held) {
++      // Several at once, by their ids: where each was when the drag began, and how far that has come.
++      const from = g.held.get(card.id);
++      if (from) return { x: from.x + g.dx, y: from.y + g.dy, w: card.w, h: card.h };
++    } else if (g && g.type === "cardDrag" && g.cardId === card.id) {
++      return { x: g.curX, y: g.curY, w: card.w, h: card.h };
+     }
+     return { x: card.x, y: card.y, w: card.w, h: card.h };
+   }
+@@ -4365,6 +4370,9 @@
+     share: "Share",
+   };
+ 
++  /** The file's name for the person; the new look puts the board's name in it. */
++  let nameOfPdf = (name) => name;
++
+   async function onPdfFormSubmit(e) {
+     e.preventDefault();
+     const checked = dom.formPdf.querySelector('input[name="pdf-compression"]:checked');
+@@ -4404,14 +4412,14 @@
+       const objUrl = URL.createObjectURL(blob);
+       const link = document.createElement("a");
+       link.href = objUrl;
+-      link.download = filename;
++      link.download = nameOfPdf(filename);
+       document.body.appendChild(link);
+       link.click();
+       link.remove();
+       setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+ 
+       const pageText = pages > 0 ? `${pages} ${pages === 1 ? "page" : "pages"} · ` : "";
+-      const summary = `Exported ${filename} (${pageText}${label}, ${sizeText})`;
++      const summary = `Exported ${nameOfPdf(filename)} (${pageText}${label}, ${sizeText})`;
+       dom.pdfExportStatus.textContent = summary;
+       dom.pdfExportStatus.classList.remove("is-hidden");
+       showToast(summary);
+@@ -4588,7 +4596,9 @@
+         closeModal();
+         showToast("Sent to the agents");
+       } else if (mode === "rename") {
+-        await apiPost("card.update", { id: state.modal.cardId, title: trimmed });
++        const { id, title = "" } = getCard(state.modal.cardId) || { id: state.modal.cardId };
++        await apiPost("card.update", { id, title: trimmed });
++        if (marks) pushBoardUndo({ changed: [{ id, from: { title }, to: { title: trimmed } }] });
+         closeModal();
+         showToast("Renamed");
+       } else if (mode === "editNote") {
+@@ -4880,6 +4890,7 @@
+     }
+ 
+     // Select Tool
++    if (marks && marks.down(e, card)) return;
+     if (card) {
+       // Touch: 1-finger drag moves card ONLY if it is already selected; otherwise pans canvas (tap selects)
+       if (isTouch && !state.selectedIds.has(card.id)) {
+@@ -4976,6 +4987,11 @@
+       const dist = Math.hypot(dx, dy);
+       const threshold = g.isTouch ? 6 : 4;
+ 
++      if (g.marks) {
++        marks.move(g, e, dist > threshold);
++        return;
++      }
++
+       if (
+         g.type === "pan" ||
+         g.type === "panOrClear" ||
+@@ -5082,6 +5098,10 @@
+ 
+     state.gesture = null;
+     updateViewportCursor();
++    if (g.marks) {
++      marks.up(g, e);
++      return;
++    }
+     if (e.type === "pointercancel" && !g.moved) return; // taken over by the system: not a tap
+ 
+     if (g.type === "cardDrag") {

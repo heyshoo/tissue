@@ -1,0 +1,142 @@
+diff --git a/pkg/ras/layer.blood b/pkg/ras/layer.blood
+index 111e60d..11035c6 100644
+--- a/pkg/ras/layer.blood
++++ b/pkg/ras/layer.blood
+@@ -364,13 +364,6 @@ priv fn take_bitmap(mut spare: Vec<Vec<u32>>, w: i32, h: i32) -> Bitmap {
+     }
+     Bitmap.new(w, h)
+ }
+-priv fn give_back(mut spare: Vec<Vec<u32>>, mut from: Vec<u32>) {
+-    let px: Vec<u32> = []
+-    std.mem.swap(mut px, mut from)
+-    if px.len() == 0 || px.len() > 67108864 { return }
+-    if spare.len() >= 6 { let _ = spare.swap_remove(0) ?? [] }
+-    spare.push(move px)
+-}
+ 
+ /// The paint everywhere the clip lets it: `sk.Canvas.draw_paint`.
+ pub fn Canvas.draw_paint(mut c: Canvas, paint: gfx.Paint, st: Store) {
+diff --git a/pkg/ras/soften.blood b/pkg/ras/soften.blood
+index 2428943..26245ce 100644
+--- a/pkg/ras/soften.blood
++++ b/pkg/ras/soften.blood
+@@ -82,10 +82,10 @@ priv fn pick_across(px: [u8], at: u64, next: u64, many: u64) -> simd<u32, 8> {
+ }
+ @inline(always)
+ @overflow(wrap)
+-priv fn put_across(v: simd<u32, 8>, mut px: [u32], at: u64, next: u64, many: u64) {
+-    if next == 1 && many == 8 { return std.simd.u32x8.store_slice(v, mut px, at) }
++priv fn put_across(v: simd<u32, 8>, mut px: [u8], at: u64, next: u64, many: u64) {
++    if next == 1 && many == 8 { return std.simd.u32x8.store(v, mut px, 4 * at) }
+     let q = std.simd.u32x8.to_array(v)
+-    for j in 0..many { px[at + j * next] = q[j] }
++    for j in 0..many { std.bytes.store_u32_le_slice(mut px, 4 * (at + j * next), q[j]) }
+ }
+ /// The upper half of a product of 64 bits.
+ @inline(always)
+@@ -97,9 +97,10 @@ priv fn high_mul(v: simd<u32, 8>, k: u32) -> simd<u32, 8> {
+     std.simd.u32x8.from_array(o)
+ }
+ /// `n` pixels of some lines, the first of which lies `lead` pixels before the first of the `m` that come
+-/// out. What lies before and after is nothing.
++/// out. What lies before and after is nothing. With `same` they come out of `dst` itself: a line is read ahead of where it is
++/// written as long as `lead` is not below 0.
+ @overflow(wrap)
+-priv fn box_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan, mut ring: Vec<Four>) {
++priv fn box_weft(src: [u8], same: bool, a: Weft, n: i32, lead: i32, mut dst: [u8], b: Weft, m: i32, many: u64, p: SidePlan, mut ring: Vec<Four>) {
+     let e0 = p.box.n
+     let e1 = 2 * p.box.n
+     let e2 = e1 + p.box.last
+@@ -120,7 +121,7 @@ priv fn box_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft,
+         let j = i - from
+         let v = zero
+         if j < n {
+-            let q = pick_across(src, a.at + j.to_u64() * a.step, a.next, many)
++            let q = if same { pick_across(dst, a.at + j.to_u64() * a.step, a.next, many) } else { pick_across(src, a.at + j.to_u64() * a.step, a.next, many) }
+             v = Four { r: q & low, g: q >> usplat(8) & low, b: q >> usplat(16) & low, a: q >> usplat(24) }
+         }
+         s0 = plus4(s0, v)
+@@ -142,7 +143,7 @@ priv fn box_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft,
+ }
+ /// The same with a Gaussian.
+ @overflow(wrap)
+-priv fn gauss_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan) {
++priv fn gauss_weft(src: [u8], same: bool, a: Weft, n: i32, lead: i32, mut dst: [u8], b: Weft, m: i32, many: u64, p: SidePlan) {
+     let g = p.gauss.view_of()
+     let w = g.len().to_i32()
+     for i in 0..m {
+@@ -152,7 +153,7 @@ priv fn gauss_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Wef
+         let aa = r
+         let from = i + lead - p.border
+         for k in imax(0, -from)..imin(w, n - from) {
+-            let q = pick_across(src, a.at + (from + k).to_u64() * a.step, a.next, many)
++            let q = if same { pick_across(dst, a.at + (from + k).to_u64() * a.step, a.next, many) } else { pick_across(src, a.at + (from + k).to_u64() * a.step, a.next, many) }
+             let f = wsplat(g[k.to_u64()])
+             let u = wsplat(1.0 / 255.0)
+             r = r + wbyte(q, 0) * u * f
+@@ -165,7 +166,7 @@ priv fn gauss_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Wef
+ }
+ @inline(always)
+ priv fn wtop(v: simd<f32, 8>) -> simd<u32, 8> { wtrunc(wmin(wmax(v * wsplat(255.0) + wsplat(0.5), wsplat(0.0)), wsplat(255.0))) }
+-priv fn soft_lines(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, lines: i32, p: SidePlan) {
++priv fn soft_lines(src: [u8], same: bool, a: Weft, n: i32, lead: i32, mut dst: [u8], b: Weft, m: i32, lines: i32, p: SidePlan) {
+     let ring: Vec<Four> = []
+     let i: u64 = 0
+     let all = imax(lines, 0).to_u64()
+@@ -173,7 +174,7 @@ priv fn soft_lines(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Wef
+         let many = std.num.min(8u64, all - i)
+         let x = Weft { at: a.at + i * a.next, ..a }
+         let y = Weft { at: b.at + i * b.next, ..b }
+-        if p.gauss.len() == 0 { box_weft(src, x, n, lead, mut dst, y, m, many, p, mut ring) } else { gauss_weft(src, x, n, lead, mut dst, y, m, many, p) }
++        if p.gauss.len() == 0 { box_weft(src, same, x, n, lead, mut dst, y, m, many, p, mut ring) } else { gauss_weft(src, same, x, n, lead, mut dst, y, m, many, p) }
+         i += many
+     }
+ }
+@@ -186,8 +187,11 @@ priv fn soften(mut f: Fx, img: gfx.Image, part: gfx.IRect, sigma: gfx.Point, out
+     let down = !no_sigma(sigma.y)
+     let up = if across { sigma_reach(sigma.y) } else { 0 }
+     let d = out.outset(0, up)
+-    let o = take_bitmap(mut f.tool.spare, d.width(), d.height())
+-    let stride = o.w.to_u64()
++    // One picture does for both sides, in the bytes that images have: with one for each and their copies there were four
++    let wide = imax(d.width(), 0)
++    let tall = imax(d.height(), 0)
++    let stride = wide.to_u64()
++    let o: Vec<u8> = Vec.zeroed_u8(4 * stride * tall.to_u64())
+     let from = img.w.to_u64()
+     {
+         let px = f.st.images[img.id.to_u64() - 1].px.view_of()
+@@ -197,27 +201,21 @@ priv fn soften(mut f: Fx, img: gfx.Image, part: gfx.IRect, sigma: gfx.Point, out
+             let t = imax(0, d.t)
+             let b = imin(h, d.b)
+             let p = side_plan(sigma.x)
+-            if t < b { soft_lines(px, Weft { at: at + t.to_u64() * from, step: 1, next: from }, w, d.l, mut o.px, Weft { at: (t - d.t).to_u64() * stride, step: 1, next: stride }, o.w, b - t, p) }
++            if t < b { soft_lines(px, false, Weft { at: at + t.to_u64() * from, step: 1, next: from }, w, d.l, mut o, Weft { at: (t - d.t).to_u64() * stride, step: 1, next: stride }, wide, b - t, p) }
+         } else if down {
+             let l = imax(0, d.l)
+             let r = imin(w, d.r)
+             let p = side_plan(sigma.y)
+-            if l < r { soft_lines(px, Weft { at: at + l.to_u64(), step: from, next: 1 }, h, d.t, mut o.px, Weft { at: (l - d.l).to_u64(), step: stride, next: 1 }, o.h, r - l, p) }
++            if l < r { soft_lines(px, false, Weft { at: at + l.to_u64(), step: from, next: 1 }, h, d.t, mut o, Weft { at: (l - d.l).to_u64(), step: stride, next: 1 }, tall, r - l, p) }
+         }
+     }
+     if across && down {
+-        let e = take_bitmap(mut f.tool.spare, o.w, out.height())
+-        let mid = words_to_bytes(o.px.view_of())
+-        soft_lines(mid, Weft { at: 0, step: stride, next: 1 }, o.h, up, mut e.px, Weft { at: 0, step: stride, next: 1 }, e.h, o.w, side_plan(sigma.y))
+-        give_back(mut f.tool.spare, mut o.px)
+-        // Skia blurs in place, below rows that are left over; nobody looks at them
+-        o = move e
++        // In place, as in Skia. Below are rows that are left over; nobody looks at them
++        let line = Weft { at: 0, step: stride, next: 1 }
++        soft_lines([], true, line, tall, up, mut o, line, out.height(), wide, side_plan(sigma.y))
+         up = 0
+     }
+-    let made = o.h
+-    let px: Vec<u32> = []
+-    std.mem.swap(mut px, mut o.px)
+-    (f.st.image_of(o.w, made, PREMULTIPLIED, move px), up)
++    (f.st.image_of_bytes(wide, tall, PREMULTIPLIED, move o), up)
+ }
+ /// FilterResult::Builder::blur
+ priv fn softened(mut f: Fx, t: Task, s: Shot, sigma: gfx.Point) -> Shot {

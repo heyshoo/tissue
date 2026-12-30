@@ -1,0 +1,209 @@
+diff --git a/pkg/render/export.blood b/pkg/render/export.blood
+index 4075220..4ab5dad 100644
+--- a/pkg/render/export.blood
++++ b/pkg/render/export.blood
+@@ -244,6 +244,53 @@ pub fn export_deck_pdf_while(mut c: ArtboardCache, docs: [doc.ArtboardDoc], path
+     }
+ }
+ 
++/// A PDF made page after page: of each only what is written stays, and the fonts are one set for all. With every page of a large
++/// deck in memory at once, a host with little of it stops.
++pub struct PdfDeck {
++    priv c: pdfw.Canvas
++    /// By what tells font files apart.
++    priv files: Map<u64, pdfw.FontFile>
++    priv how: PdfImages
++    priv file: Vec<u8>
++}
++/// The file it becomes is for `smaller_pdf`, with the same `compression`.
++pub fn PdfDeck.new(title: str, compression: pdf.PdfCompression) -> PdfDeck {
++    let how = match compression { .Original => ORIGINAL_IMAGES, .Lossless => EXACT_IMAGES, .Share => IMAGES_TO_SHARE }
++    PdfDeck { c: pdfw.Canvas.new(title, PDF_CREATOR, PDF_RASTER_DPI), files: Map.new(), how, file: [] }
++}
++pub fn PdfDeck.page(mut d: PdfDeck, mut c: ArtboardCache, page: doc.ArtboardDoc) needs { sk.Lib } fails { RenderError } {
++    let picture = record_doc_picture(mut c.engine, page, true)?
++    put_sheet(mut d.c, mut d.files, PdfPage { picture, viewport: page.viewport }, d.how)
++    picture.free()
++    d.file.append_copy(d.c.drain())
++}
++pub fn PdfDeck.finish(move d: PdfDeck) -> Vec<u8> {
++    let PdfDeck { c, file, .. } = move d
++    file.append_copy((move c).finish())
++    file
++}
++priv struct Probe { n: u32 }
++/// How many boxes (`std.hot`) this process has made: each picture takes one or more. In wasm Blood 0.0.19 has room for
++/// 1023 and never uses the place of a freed one again; then photos and pages go missing without an error.
++pub fn boxes_made() -> u32 {
++    match move std.hot.try_box_new<Probe>(Probe { n: 0 }) {
++        .Ok(raw) => {
++            let Probe { n: _ } = std.hot.box_take<Probe>(raw)
++            (raw & 0xffff).to_u32()
++        }
++        .Err(_) => 1024
++    }
++}
++/// The file with `compression`, and whether one of `.Original` made `.Lossless` might be smaller: see `write_pdf`.
++pub fn smaller_pdf(move file: Vec<u8>, compression: pdf.PdfCompression) -> (Vec<u8>, bool) fails { RenderError } {
++    let share = compression == .Share
++    if share && file.len() > MAX_SHARE_BYTES { fail RenderError.TooLargeToShrink { bytes: file.len() } }
++    if compression == .Original || (!share && file.len() > MAX_LOSSLESS_BYTES) { return (file, false) }
++    let (out, stats) = pdf.optimize_pdf_with_stats(move file, compression, share)
++    let again = share && stats.kept_raw_rgb_bytes >= 4096 && stats.kept_raw_rgb_bytes * 16 > stats.resized_photo_pixels
++    (out, again)
++}
++
+ /// A PDF of pictures recorded earlier.
+ pub fn export_pictures_pdf_with(pages: [PdfPage], path: str, title: str, compression: pdf.PdfCompression) needs { sk.Lib, std.sys.Fs } fails { RenderError } {
+     if pages.is_empty() { fail RenderError.EmptyDeck }
+diff --git a/pkg/render/pdf_own.blood b/pkg/render/pdf_own.blood
+index 53d2429..d636282 100644
+--- a/pkg/render/pdf_own.blood
++++ b/pkg/render/pdf_own.blood
+@@ -25,17 +25,20 @@ priv fn write_pdf_own(pages: [PdfPage], title: str, how: PdfImages, wanted: () -
+     let files: Map<u64, pdfw.FontFile> = Map.new()
+     for p in pages {
+         if !wanted() { return false }
+-        let (width, height) = (p.viewport[0].to_f32(), p.viewport[1].to_f32())
+-        c.page(width * PDF_POINTS_PER_CSS_PX, height * PDF_POINTS_PER_CSS_PX)
+-        c.scale(PDF_POINTS_PER_CSS_PX, PDF_POINTS_PER_CSS_PX)
+-        put_recorded(mut c, mut files, p.picture, width, height, how)
+-        c.end_page()
++        put_sheet(mut c, mut files, p, how)
+         if !take(c.drain()) { return false }
+     }
+     if !wanted() { return false }
+     take(c.finish())
+ }
+ 
++priv fn put_sheet(mut c: pdfw.Canvas, mut files: Map<u64, pdfw.FontFile>, p: PdfPage, how: PdfImages) needs { sk.Lib } {
++    let (width, height) = (p.viewport[0].to_f32(), p.viewport[1].to_f32())
++    c.page(width * PDF_POINTS_PER_CSS_PX, height * PDF_POINTS_PER_CSS_PX)
++    c.scale(PDF_POINTS_PER_CSS_PX, PDF_POINTS_PER_CSS_PX)
++    put_recorded(mut c, mut files, p.picture, width, height, how)
++    c.end_page()
++}
+ priv fn put_recorded(mut c: pdfw.Canvas, mut files: Map<u64, pdfw.FontFile>, r: sk.Recorded, width: f32, height: f32, how: PdfImages) needs { sk.Lib } {
+     r.with({ p, handles => put_page(mut c, mut files, p, handles, width, height, how) })
+ }
+diff --git a/pkg/server/doc_worker.blood b/pkg/server/doc_worker.blood
+index 9e66837..da98952 100644
+--- a/pkg/server/doc_worker.blood
++++ b/pkg/server/doc_worker.blood
+@@ -390,67 +390,49 @@ priv fn ms_since(started: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.n
+ fn DocWorker.export_pdf(mut me: DocWorker, pages: Vec<Page>, out_path: str, compression: pdf.PdfCompression, wanted: () -> bool) -> PdfOutput
+ needs { sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+     if pages.is_empty() { fail ServerError.bad_request("There are no artboards to export") }
+-    let taken: Vec<CachedDoc> = []
+-    let kept: Vec<bool> = []
+-    let failed: Option<ServerError> = .None
+-    for asked in pages {
+-        let one: Result<(), ServerError> = try {
+-            if !wanted() { fail stopped() }
+-            me.take_page(asked, mut taken, mut kept)?
+-        }
+-        if one is .Err(why) {
+-            failed = .Some(why.clone())
+-            break
+-        }
+-    }
+     let started = std.sys.Clock.now()
+-    let sheets: Vec<doc.ArtboardDoc> = []
+-    let homes: Vec<(str, [u32; 2])> = []
+-    Vec.drain_with(move taken, { move t =>
+-        let CachedDoc { file, viewport, page, last_used: _ } = move t
+-        homes.push((file, viewport))
+-        sheets.push(move page)
+-    })
+-    let count: u64 = 0
+-    if failed.is_none() {
+-        let written: Result<Option<u64>, render.RenderError> = try render.export_deck_pdf_while(mut me.cache, sheets, out_path, compression, wanted)
+-        match move written {
+-            .Ok(.Some(n)) => count = n
+-            .Ok(.None) => failed = .Some(stopped())
+-            .Err(why) => failed = .Some(ServerError.internal("Exporting $out_path failed: $why"))
+-        }
+-    }
+-    let render_ms = ms_since(started)
+-    me.clock += 1
+-    let i: u64 = 0
+-    Vec.drain_with(move sheets, { move page =>
+-        if kept[i] {
+-            me.docs.push(CachedDoc { file: homes[i].0.clone(), viewport: homes[i].1, page: move page, last_used: me.clock })
+-        } else {
+-            page.free()
++    let before = render.boxes_made().to_u64()
++    let whole = me.deck(pages, out_path, compression, wanted)?
++    let (file, again) = render.smaller_pdf(move whole, compression) catch { why => fail not_exported(out_path, why) }
++    if !wanted() { fail stopped() }
++    let bytes = file.len()
++    write_file(out_path, file)?
++    file = [] // its memory is for the second try
++    // What is written is right, only not as small as it may get. So there is no second try when it may take more boxes than are left: as
++    // many as the first, if its photos have to be read again.
++    let made = render.boxes_made().to_u64()
++    if again && 2 * made - before + pages.len() * 2 < ALL_BOXES {
++        let second: Result<Vec<u8>, ServerError> = try me.deck(pages, out_path, .Original, wanted)
++        if move second is .Ok(plain) {
++            let (less, _) = render.smaller_pdf(move plain, .Lossless) catch { why => fail not_exported(out_path, why) }
++            if less.len() < bytes {
++                bytes = less.len()
++                write_file(out_path, less)?
++            }
+         }
+-        i += 1
+-    })
+-    if failed is .Some(why) { fail why }
+-    let bytes: u64 = match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(out_path))) {
+-        .Ok(st) => st.len
+-        .Err(_) => 0
+     }
+-    PdfOutput { path: out_path.clone(), pages: count, bytes, compression, render_ms }
++    PdfOutput { path: out_path.clone(), pages: pages.len(), bytes, compression, render_ms: ms_since(started) }
++}
++/// For a PDF and all before it. There are 1023, and the call goes on after it.
++priv const ALL_BOXES: u64 = 1000
++/// In one go: `write_durable` has a file several times in memory, and the host makes all of a call happen or nothing.
++priv fn write_file(path: str, file: Vec<u8>) needs { std.sys.Fs } fails { ServerError } {
++    std.sys.Fs.write(path, file) catch { e => fail ServerError.internal("Exporting $path failed: ${io_text(e)}") }
+ }
+ 
+-/// Moves the page out of the cache, refreshed first; a page asked for twice gets a copy of its
+-/// own, which is not `kept`.
+-fn DocWorker.take_page(mut me: DocWorker, asked: Page, mut taken: Vec<CachedDoc>, mut kept: Vec<bool>)
++priv fn not_exported(path: str, why: render.RenderError) -> ServerError { ServerError.internal("Exporting $path failed: $why") }
++
++/// One page after the other, which `load` drops again when there are more than a few. Nothing is written before all are done.
++priv fn DocWorker.deck(mut me: DocWorker, pages: Vec<Page>, out_path: str, compression: pdf.PdfCompression, wanted: () -> bool) -> Vec<u8>
+ needs { sk.Lib, std.sys.Fs } fails { ServerError } {
+-    let at = me.load(asked)?
+-    let file: str = me.docs[at].file.clone()
+-    let again = false
+-    for i in 0..taken.len() { if taken[i].file == file && taken[i].viewport == asked.viewport { again = true } }
+-    if move me.docs.try_remove(at) is .Some(found) {
+-        taken.push(move found)
+-        kept.push(!again)
++    let first = me.load(pages[0])?
++    let deck = render.PdfDeck.new(me.docs[first].page.title() ?? "", compression)
++    for asked in pages {
++        if !wanted() { fail stopped() }
++        let at = me.load(asked)?
++        deck.page(mut me.cache, me.docs[at].page) catch { why => fail not_exported(out_path, why) }
+     }
++    (move deck).finish()
+ }
+ 
+ // ----- helpers --------------------------------------------------------------------------
+diff --git a/pkg/server/routes.blood b/pkg/server/routes.blood
+index 4d0db2c..934fee8 100644
+--- a/pkg/server/routes.blood
++++ b/pkg/server/routes.blood
+@@ -357,7 +357,7 @@ needs { DocServices, std.sys.Random } fails { ServerError } {
+     r.add_header("x-canvas-pdf-bytes", "${bytes.len()}")
+     r.add_header("x-canvas-pdf-pages", "${made.pages}")
+     r.add_header("x-canvas-pdf-compression", compression.as_str())
+-    r.body.push_bytes(bytes)
++    r.body = std.bytes.Bytes.from_vec(move bytes)
+     r
+ }
+ 

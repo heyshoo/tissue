@@ -1,0 +1,252 @@
+/// The file system of `std` over the host's, with writing. The host's transaction around a call makes everything in it happen
+/// or not, so nothing here flushes or locks.
+namespace napkin_wasm
+
+/// Descriptors from here on are files open for writing, which only this side knows.
+priv const FIRST_WRITER: i32 = 1_000_000
+
+priv struct Writer {
+    fd: i32
+    path: str
+    /// Nothing until somebody looks into the file or writes to it.
+    bytes: Option<Vec<u8>>
+    at: u64
+    append: bool
+    dirty: bool
+}
+
+priv struct Disk {
+    writers: Vec<Writer>
+    next: i32
+    /// Closed temporary files, which nearly always are renamed next: then only the final file is written.
+    staged: Vec<(str, Vec<u8>)>
+    changed: Vec<str>
+}
+
+/// Files open for writing, and what was changed. A handle.
+pub struct Files { priv disk: std.sync.Shared<std.sync.Mutex<Disk>> }
+
+fn Files.new() -> Files { Files { disk: std.sync.Shared.new_mutex(Disk { writers: [], next: FIRST_WRITER, staged: [], changed: [] }) } }
+fn Files.share(f: Files) -> Files { Files { disk: f.disk.share() } }
+fn Files.release(move f: Files) {
+    let Files { disk } = move f
+    std.sync.Shared.release_mutex(move disk)
+}
+/// The files that were written, moved or removed since the last time this was asked.
+fn Files.take_changed(f: Files) -> Vec<str> {
+    lone.sure(std.sync.Shared.try_with_mutex(f.disk) { mut d =>
+        let out = d.changed.clone()
+        d.changed.clear()
+        out
+    })
+}
+
+/// Writes the temporary files that were not renamed: they are files like any other.
+fn Files.settle(f: Files) needs { Host } fails { std.sys.IoError } {
+    let left: Vec<(str, Vec<u8>)> = lone.sure(std.sync.Shared.try_with_mutex(f.disk) { mut d =>
+        let out = d.staged.clone()
+        d.staged.clear()
+        out
+    })
+    for one in left { f.put(one.0, one.1)? }
+}
+
+priv fn done(n: i32, path: str) fails { std.sys.IoError } { if n < 0 { fail failed(n, path) } }
+
+priv fn Files.changed(f: Files, path: str) { lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => if !d.changed.contains(path) { d.changed.push(path.clone()) } })) }
+
+priv fn Files.put(f: Files, path: str, bytes: [u8]) needs { Host } fails { std.sys.IoError } {
+    done(Host.write(path, bytes), path)?
+    f.changed(path)
+}
+
+/// Whether the name is one that `write_atomic` and its like give to a file before they rename it.
+priv fn is_temporary(path: str) -> bool { path.contains("/.") && path.ends_with(".tmp") }
+
+priv fn Files.unstage(f: Files, path: str) -> Option<Vec<u8>> {
+    lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.unstage(path) }))
+}
+priv fn Disk.unstage(mut d: Disk, path: str) -> Option<Vec<u8>> {
+    let .Some(at) = d.staged.find_index({ one => one.0 == path }) else { return .None }
+    let .Some(one) = d.staged.try_remove(at) else { return .None }
+    .Some(one.1.clone())
+}
+priv fn Disk.end(mut d: Disk, fd: i32) -> Option<Writer> {
+    let .Some(at) = d.writers.find_index({ w => w.fd == fd }) else { return .None }
+    d.writers.try_remove(at)
+}
+/// The path of a file whose bytes were not read yet.
+priv fn Disk.unread(d: Disk, fd: i32) -> Option<str> {
+    let .Some(at) = d.writers.find_index({ w => w.fd == fd }) else { return .None }
+    if d.writers[at].bytes.is_none() { .Some(d.writers[at].path.clone()) } else { .None }
+}
+
+priv fn Files.open(f: Files, path: str, how: std.sys.OpenHow) -> std.os.Fd needs { Host } fails { std.sys.IoError } {
+    let there = host_exists(path)?
+    let only_new = how is .CreateNew | .ReadWriteCreateNew
+    let creates = only_new || how is .ReadWriteCreate | .ReadWriteCreateNoFollow | .ReadCreate | .Truncate | .Append | .ReadWriteCreateTrunc
+    if there && only_new { fail std.sys.IoError { kind: .Exists, path: path.clone() } }
+    if !there && !creates { fail failed(-2, path) }
+    if there && !(host_stat(host_resolve(path)?)?.kind is .File) { fail failed(-21, path) }
+    let empty = !there || how is .Truncate | .ReadWriteCreateTrunc
+    let fd = lone.sure(std.sync.Shared.try_with_mutex(f.disk) { mut d =>
+        d.next += 1
+        let bytes: Option<Vec<u8>> = if empty { .Some([]) } else { .None }
+        d.writers.push(Writer { fd: d.next, path: path.clone(), bytes, at: 0, append: how is .Append, dirty: empty })
+        d.next
+    })
+    std.os.from_raw(fd)
+}
+
+/// Runs `body` with the open file and its bytes, which are read if they were not yet.
+priv fn Files.writer<R>(f: Files, fd: i32, body: (mut Writer, mut Vec<u8>) -> R) -> R needs { Host } fails { std.sys.IoError } {
+    let missing: Option<str> = lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.unread(fd) }))
+    let loaded: Vec<u8> = if missing is .Some(path) { host_read(path.clone())? } else { [] }
+    // Out of the list while it is worked on, so that `body` has it alone
+    let .Some(w) = lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.end(fd) })) else { fail failed(-9, "") }
+    let bytes: Vec<u8> = if missing.is_some() { move loaded } else { w.bytes.clone() ?? [] }
+    w.bytes = .None
+    let answer = body(mut w, mut bytes)
+    w.bytes = .Some(move bytes)
+    lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.writers.push(w.clone()) }))
+    answer
+}
+
+priv fn write_into(mut bytes: Vec<u8>, at: u64, new: [u8]) {
+    if at == bytes.len() {
+        for b in new { bytes.push(b) }
+        return
+    }
+    while bytes.len() < at + new.len() { bytes.push(0) }
+    for i in 0..new.len() { bytes[at + i] = new[i] }
+}
+
+priv fn part_of(bytes: Vec<u8>, at: u64, len: u64) -> Vec<u8> {
+    let from = std.num.min(at, bytes.len())
+    bytes[from..std.num.min(from.saturating_add(len), bytes.len())].to_vec()
+}
+
+priv fn Files.close(f: Files, fd: i32) needs { Host } fails { std.sys.IoError } {
+    let ended: Option<Writer> = lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.end(fd) }))
+    let .Some(w) = ended else { fail failed(-9, "") }
+    if !w.dirty { return }
+    let bytes: Vec<u8> = w.bytes ?? []
+    if is_temporary(w.path) {
+        lone.sure(std.sync.Shared.try_with_mutex(f.disk, { mut d => d.staged.push((w.path.clone(), bytes.clone())) }))
+    } else {
+        f.put(w.path, bytes)?
+    }
+}
+
+priv fn Files.remove(f: Files, path: str) needs { Host } fails { std.sys.IoError } {
+    if f.unstage(path).is_some() { return }
+    done(Host.remove(path), path)?
+    f.changed(path)
+}
+
+priv fn Files.remove_tree(f: Files, path: str) needs { Host } fails { std.sys.IoError } {
+    if !host_exists(path)? { return }
+    if host_stat(path)?.kind is .Dir { for entry in host_list(path)? { f.remove_tree("$path/${entry.name}")? } }
+    f.remove(path)?
+}
+
+priv fn Files.rename(f: Files, from: str, to: str) needs { Host } fails { std.sys.IoError } {
+    if f.unstage(from) is .Some(bytes) {
+        f.put(to, bytes)?
+        return
+    }
+    done(Host.rename(from, to), from)?
+    f.changed(from)
+    f.changed(to)
+}
+
+priv fn Files.mkdir_new(_f: Files, path: str) needs { Host } fails { std.sys.IoError } {
+    if host_exists(path)? { fail std.sys.IoError { kind: .Exists, path: path.clone() } }
+    done(Host.mkdir(path), path)?
+}
+
+priv fn is_reading(how: std.sys.OpenHow) -> bool { how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow }
+
+/// [[napkin_wasm.HostFs]], which must be there too, for everything that only reads.
+layer BoardFs(files: Files): std.sys.Fs needs { Host, std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { if is_reading(how) { host_open(path, how)? } else { files.open(path, how)? } }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let at = text_of(path)?
+        if is_reading(how) { host_open(at, how)? } else { files.open(at, how)? }
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        if number(fd) < FIRST_WRITER { return std.sys.Fs.stat_fd(fd)? }
+        std.sys.Stat { kind: .File, len: files.writer(number(fd)) { mut _w, mut b => b.len() }?, modified: std.time.Timestamp { ns: 0 }, inode: number(fd).to_u64() }
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        if number(fd) < FIRST_WRITER { std.sys.Fs.size(fd)? } else { files.writer(number(fd)) { mut _w, mut b => b.len() }? }
+    }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if number(fd) < FIRST_WRITER { return std.sys.Fs.read_at(fd, at, len, mut into)? }
+        let got: Vec<u8> = files.writer(number(fd)) { mut _w, mut b => part_of(b, at, len) }?
+        into.push_bytes(got)
+        got.len()
+    }
+    fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if number(fd) < FIRST_WRITER { fail unsupported("") }
+        let got: Vec<u8> = files.writer(number(fd)) { mut w, mut b =>
+            let some = part_of(b, w.at, 65536)
+            w.at += some.len()
+            some
+        }?
+        into.push_bytes(got)
+        got.len()
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        files.writer(number(fd)) { mut w, mut b =>
+            if w.append { w.at = b.len() }
+            write_into(mut b, w.at, bytes)
+            w.at += bytes.len()
+            w.dirty = true
+        }?
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        files.writer(number(fd)) { mut w, mut b =>
+            write_into(mut b, at, bytes)
+            w.dirty = true
+        }?
+        bytes.len()
+    }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        files.writer(number(fd)) { mut w, mut b =>
+            b.truncate(std.num.min(len, b.len()))
+            while b.len() < len { b.push(0) }
+            w.dirty = true
+        }?
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        if number(fd) < FIRST_WRITER {
+            std.sys.Fs.close(move fd)?
+        } else {
+            files.close(std.os.into_raw(move fd))?
+        }
+    }
+    // The host commits a call as a whole
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } {}
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } {}
+    // One Durable Object owns these files and runs one call at a time: nobody is there to lock out
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } {}
+
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { files.put(path, bytes)? }
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } { files.put(text_of(path)?, bytes)? }
+    fn remove(path: str) fails { std.sys.IoError } { files.remove(path)? }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { files.remove(text_of(path)?)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { files.remove_tree(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { files.rename(from, to)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { files.rename(text_of(from)?, text_of(to)?)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { if !host_exists(path)? { done(Host.mkdir(path), path)? } }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { files.mkdir_new(path)? }
+    fn create_dir_mode_os(path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } { files.mkdir_new(text_of(path)?)? }
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
+        if opts.overwrite is .FailIfExists && host_exists(to)? { fail std.sys.IoError { kind: .Exists, path: to.clone() } }
+        let bytes = host_read(from)?
+        files.put(to, bytes)?
+        bytes.len()
+    }
+    ..
+}

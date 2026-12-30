@@ -1,0 +1,118 @@
+--- a/pkg/ot/face.blood
++++ b/pkg/ot/face.blood
+@@ -75,6 +75,17 @@
+ /// The `std.hot` box with the `std.ReadMap` of the file, to read it as `File.chars` does. The bytes stay
+ /// where they are as long as the program runs.
+ pub fn File.map(f: File) -> u64 { f.raw }
++/// Whether the bytes of the file are exactly `bytes`, unpacked if it was packed.
++pub fn File.matches(f: File, bytes: [u8]) -> bool {
++    if bytes.len() >= 4 {
++        let magic = r32(bytes, 0)
++        if magic != 0x774f4646 && magic != WOFF2 && magic != 0x100 {
++            loop { if std.hot.try_with_box<std.ReadMap, bool>(f.raw, |m: std.ReadMap| -> bool { std.slice.eq(m.view_of(), bytes) }) is .Some(v) { return v } }
++        }
++    }
++    let .Some(v) = unpacked(bytes.to_vec(), 0) else { return false }
++    loop { if std.hot.try_with_box<std.ReadMap, bool>(f.raw, |m: std.ReadMap| -> bool { std.slice.eq(m.view_of(), v.0.view_of()) }) is .Some(x) { return x } }
++}
+ /// What each font of the file says about itself, with its number in the file.
+ pub fn File.abouts(f: File) -> Vec<(u32, About)> {
+     loop {
+--- a/pkg/txt/source.blood
++++ b/pkg/txt/source.blood
+@@ -34,13 +34,67 @@
+     match open_source(f.face.to_gfx()) { .Some(o) => measures(o.0, o.1, f.size, 1.0), .None => NO_METRICS }
+ }
+ priv const FACE_SOURCES: i32 = 4
++/// Bytes of local `@font-face` files kept open for the whole process.
++priv const LOCAL_FONT_BYTES: u64 = 16 << 20
+ /// The numbers of faces go on from here.
+ priv const FIRST_FACE: u32 = 0x80000000
+-/// Every face of the process.
++priv struct LocalFont {
++    key: u64
++    len: u64
++    file: ot.File
++    bytes: u64
++}
++/// Every face of the process, and the local font files it came from.
+ priv struct Sources {
+     list: Vec<FaceSource>
+     /// Index into `list` by what makes a face another one.
+     of: Map<str, u32>
++    files: Vec<LocalFont> = []
++    /// Bytes of local font files opened after the cache was full.
++    uncached: u64 = 0
++}
++/// What became of a local `@font-face` file.
++@derive(Copy, Eq)
++pub enum CachedFile {
++    /// Opened once and kept in the cache.
++    Kept(ot.File)
++    /// The cache was full: opened for this face only, and its bytes are lost.
++    Uncached(ot.File)
++    /// These bytes are not a font.
++    NotFont
++}
++/// A local `@font-face` file, opened once for the bytes it holds. A small board has only a few, and
++/// opening one on every picture left its box behind each time. The cache compares the bytes, not only
++/// their hash. When it is full the file is still opened, uncached, so the font is never lost.
++pub fn cached_file(bytes: [u8]) -> CachedFile needs { sk.Lib } {
++    let key = std.hash.wyhash(bytes, 0)
++    let len = bytes.len()
++    let raw = sk.shared(FACE_SOURCES, 0)
++    if raw == 0 { raw = sk.shared(FACE_SOURCES, std.hot.box_new_shared<Sources>(Sources { list: [], of: Map.new() })) }
++    loop {
++        if std.hot.try_with_box_mut<Sources, CachedFile>(raw, |mut m: Sources| -> CachedFile {
++            for f in m.files {
++                if f.key == key && f.len == len && ot.File.matches(f.file, bytes) { return .Kept(f.file) }
++            }
++            let used: u64 = 0
++            for f in m.files { used += f.bytes }
++            let .Some(file) = ot.File.of_bytes(bytes.to_vec()) else { return .NotFont }
++            if used + len <= LOCAL_FONT_BYTES {
++                m.files.push(LocalFont { key, len, file, bytes: len })
++                .Kept(file)
++            } else {
++                m.uncached += len
++                .Uncached(file)
++            }
++        }) is .Some(v) { return v }
++    }
++}
++/// Bytes of local font files that were opened after the cache was full. The host restarts an instance
++/// when this grows, since those boxes cannot be freed while faces may still name them.
++pub fn uncached_font_bytes() -> u64 needs { sk.Lib } {
++    let raw = sk.shared(FACE_SOURCES, 0)
++    if raw == 0 { return 0 }
++    loop { if std.hot.try_with_box<Sources, u64>(raw, |m: Sources| -> u64 { m.uncached }) is .Some(v) { return v } }
+ }
+ priv fn Sources.at(s: Sources, i: u64) -> Option<FaceSource> { if i < s.list.len() { .Some(s.list[i].clone()) } else { .None } }
+ /// The number of the face `s` is the source of: the same for the same font at the same place, whoever asks.
+--- a/pkg/txt/face.blood
++++ b/pkg/txt/face.blood
+@@ -178,7 +178,11 @@
+ }
+ /// The font in some bytes, packed or not; `sk.NO_FACE` when they are none.
+ priv fn face_of_bytes(mut c: FaceCache, bytes: [u8]) -> sk.Face needs { sk.Lib } {
+-    let .Some(file) = ot.File.of_bytes(bytes.to_vec()) else { return sk.NO_FACE }
++    let file = match cached_file(bytes) {
++        .Kept(f) => f,
++        .Uncached(f) => f,
++        .NotFont => return sk.NO_FACE,
++    }
+     let .Some(face) = ot.Face.from_file(file, 0) else { return sk.NO_FACE }
+     let family = face.family()
+     let name = face.name(ot.NAME_POSTSCRIPT) ?? ""
+--- a/pkg/render/artboard.blood
++++ b/pkg/render/artboard.blood
+@@ -13,6 +13,9 @@
+ priv const MAX_RASTERS_PER_ARTBOARD: u64 = 3
+ /// Longest edge an SVG on an image card is drawn at.
+ priv const SVG_RASTER_EDGE: f32 = 2048.0
++
++/// Bytes of local font files opened after their cache was full. The host restarts above 64 MB.
++pub fn uncached_font_bytes() -> u64 needs { sk.Lib } { txt.uncached_font_bytes() }
+ 
+ pub enum RenderError {
+     EmptyViewport { width: u32, height: u32 }

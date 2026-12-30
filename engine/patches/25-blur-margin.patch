@@ -1,0 +1,13 @@
+--- a/pkg/ras/blur.blood
++++ b/pkg/ras/blur.blood
+@@ -486,7 +486,9 @@
+         if how != N_OTHER { return how == N_DONE }
+     }
+     if p.verbs.len() == 0 || too_sharp(sigma.to_f64()) { return false }
+-    let m = imin(blur_reach(sigma.to_f64()), 128)
++    // All of the blur, or tiles of one picture would not agree where they meet. Skia stops at 128; so does a large drawing, for its memory
++    let c = b.rc.box
++    let m = imin(blur_reach(sigma.to_f64()), imax(128, (1280 - imax(c.r - c.l, c.b - c.t)) / 2))
+     let .Some(box) = gfx.loose_bounds(p).outset(0.5, 0.5).round_out().intersect(b.rc.box.outset(m, m)) else { return false }
+     let a = blur_mask(path_mask(mut s, mut u, mut b, st, p, !fill, box, sigma), sigma.to_f64())
+     let n = b.rc.rects.len()

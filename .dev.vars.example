@@ -1,0 +1,1 @@
+TISSUE_TOKEN=change-me # The password of your boards: 24 characters or more that nobody can guess, such as from `openssl rand -hex 24`

@@ -1,0 +1,339 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index d6dc949..5063cf0 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -635,6 +635,20 @@ textarea {
+   visibility: hidden;
+ }
+ 
++/* Sharp parts of a design that is seen from near, over its picture. */
++.artboard-tiles {
++  position: absolute;
++  inset: 0 auto auto 0;
++  transform-origin: 0 0;
++  pointer-events: none;
++}
++
++.artboard-tile {
++  position: absolute;
++  max-width: none;
++  -webkit-user-drag: none;
++}
++
+ /* Note & Idea Cards */
+ 
+ .card-note,
+@@ -758,7 +772,7 @@ textarea {
+   white-space: nowrap;
+   pointer-events: auto;
+   transform-origin: bottom left;
+-  transform: scale(clamp(0.78, var(--inv-z, 1), 2.1));
++  transform: scale(clamp(0.78 * var(--least-label, 1), var(--inv-z, 1), 2.1));
+ }
+ 
+ .card-area.is-selected {
+@@ -857,7 +871,7 @@ textarea {
+   color: #ffffff;
+   white-space: nowrap;
+   transform-origin: bottom left;
+-  transform: scale(clamp(0.75, var(--inv-z, 1), 2.4));
++  transform: scale(clamp(0.75 * var(--least-label, 1), var(--inv-z, 1), 2.4));
+   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+ }
+ 
+@@ -984,7 +998,7 @@ textarea {
+   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+   pointer-events: auto;
+   cursor: pointer;
+-  transform: scale(clamp(0.85, var(--inv-z, 1), 2.2));
++  transform: scale(clamp(0.85 * var(--least-label, 1), var(--inv-z, 1), 2.2));
+ }
+ 
+ .pin-dot::after {
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 485cc45..966cfe2 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -63,7 +63,7 @@
+   const SAVE_RETRY_MS = 15000;
+   const RENDER_RETRY_MS = 5000;
+   const MIN_ZOOM = 0.08;
+-  const MAX_ZOOM = 4.0;
++  const MAX_ZOOM = 10.0;
+   const SVG_NS = "http://www.w3.org/2000/svg";
+ 
+   // =========================================================================
+@@ -120,6 +120,11 @@
+     picturesAsked: false,
+     picturesTimer: null,
+     picturesZoom: 0,
++    tiles: new Map(), // address -> a sharp part of an artboard, there or on its way; the one needed longest ago first
++    tileWants: [], // best first
++    tileLimits: new Map(), // card -> { key, most }: what its page is too heavy for, while its picture has this key
++    tilesHeldUntil: 0,
++    tileMs: 0,
+     sseFailures: 0,
+     hoverRaf: 0,
+     pendingHoverPoint: null,
+@@ -1377,9 +1382,12 @@
+   function applyCamera() {
+     const { x, y, z } = state.camera;
+     const invZ = 1 / z;
+-    const titleScale = clamp(invZ, 0.75, 2.35);
++    // How large titles and labels are at least: the same at 10x as at 4x.
++    const leastLabel = Math.min(1, 4 * invZ);
++    const titleScale = clamp(invZ, 0.75 * leastLabel, 2.35);
+     dom.stage.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+     dom.stage.style.setProperty("--inv-z", String(invZ));
++    dom.stage.style.setProperty("--least-label", String(leastLabel));
+     dom.stage.style.setProperty("--title-scale", String(titleScale));
+     dom.stage.style.setProperty("--title-max-w-pct", `${(100 / titleScale).toFixed(4)}%`);
+ 
+@@ -1543,16 +1551,26 @@
+   const LARGE_AT_ONCE = 4; // from scale 1 on
+   const PICTURES_SETTLE_MS = 180;
+ 
+-  // What of this card should be loaded now, or null. Tiles for a deep zoom would be more entries of one card.
++  function onScreen(card) {
++    const { x, y, z } = state.camera;
++    const left = x + card.x * z;
++    const top = y + card.y * z;
++    return { left, top, right: left + Math.max(card.w || 160, 1) * z, bottom: top + Math.max(card.h || 80, 1) * z };
++  }
++
++  // Pixels for each CSS pixel of the design, so that it is sharp where it is seen now.
++  function neededScale(card) {
++    const { left, right } = onScreen(card);
++    const designWidth = Array.isArray(card.viewport) && card.viewport[0] > 0 ? card.viewport[0] : card.w || 1;
++    return ((right - left) * (window.devicePixelRatio || 1)) / designWidth / PICTURE_STRETCH;
++  }
++
++  // What of this card should be loaded now, or null. For more than the last scale there are tiles.
+   function wantedPicture(card, screen) {
+     const node = state.cardDom.get(card.id);
+     const img = node && node.querySelector(".artboard-img");
+     if (!img) return null;
+-    const { x, y, z } = state.camera;
+-    const left = x + card.x * z;
+-    const top = y + card.y * z;
+-    const right = left + Math.max(card.w || 160, 1) * z;
+-    const bottom = top + Math.max(card.h || 80, 1) * z;
++    const { left, top, right, bottom } = onScreen(card);
+     const outX = Math.max(-right, left - screen.width);
+     const outY = Math.max(-bottom, top - screen.height);
+     if (outX > screen.width || outY > screen.height) return null; // more than one screen away
+@@ -1560,8 +1578,7 @@
+     const close = outX < screen.width / 2 && outY < screen.height / 2;
+     const key = artboardRenderUrl(card, "");
+     const fresh = img.dataset.key === key;
+-    const designWidth = Array.isArray(card.viewport) && card.viewport[0] > 0 ? card.viewport[0] : card.w || 1;
+-    const need = ((right - left) * (window.devicePixelRatio || 1)) / designWidth / PICTURE_STRETCH;
++    const need = neededScale(card);
+     // Sharp before it comes into view. Farther away the smallest will do.
+     const scale = close ? PICTURE_SCALES.find((s) => s >= need) || 2 : PICTURE_SCALES[0];
+     if (fresh && Number(img.dataset.scale) >= scale) return null;
+@@ -1597,6 +1614,7 @@
+     }
+     state.pictureWants = wants;
+     startPictures();
++    refreshTiles(screen);
+   }
+ 
+   function startPictures() {
+@@ -1683,6 +1701,8 @@
+     next.draggable = false;
+     Object.assign(next.dataset, { key, scale, currentUrl: url });
+     old.replaceWith(next);
++    // Sharp parts of an older design go with its picture, all at once.
++    if (old.dataset.key !== key) dropTiles((tile) => tile.id === card.id && tile.key !== key);
+     if (!frame.classList.contains("has-preview")) return;
+     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+       showPreview(frame, "");
+@@ -1692,6 +1712,187 @@
+     next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }).finished.then(done, done);
+   }
+ 
++  // Tiles: seen from near, sharp parts of a design lie over its picture, which stays. Only what is on the screen
++  // and a little around it is asked for, the middle first. A part that is missing shows the picture below it.
++
++  const TILE = 512; // pixels from one to the next; each has one px of the design more, so that they overlap
++  const TILE_SCALES = [2, 4, 8];
++  const TILES_AT_ONCE = 6;
++  // The board draws one at a time, and those it was asked for cannot be taken back.
++  const SLOW_TILES_AT_ONCE = 2;
++  const SLOW_TILE_MS = 600;
++  const TILES_AROUND = 0.25; // of the shorter side of the screen
++  const TILES_KEPT = 80; // that are not needed now
++
++  // The scale of the tiles that a card needs now, 0 for none.
++  function tileScale(card, img) {
++    if (!Array.isArray(card.viewport)) return 0;
++    // Where its memory is short the server has drawn that smaller than asked.
++    const largest = PICTURE_SCALES[PICTURE_SCALES.length - 1];
++    const have = Number(img.dataset.scale) >= largest ? img.naturalWidth / card.viewport[0] : largest;
++    const need = neededScale(card);
++    if (need <= have) return 0;
++    const key = artboardRenderUrl(card, "");
++    if (img.dataset.key !== key) return 0; // its picture comes first
++    const limit = state.tileLimits.get(card.id);
++    const scale = Math.min(TILE_SCALES.find((s) => s >= need) || 8, limit && limit.key === key ? limit.most : 8);
++    return scale > have ? scale : 0;
++  }
++
++  // The picture of a card lies inside its border, whose width is for the browser to say.
++  function pictureSize(node) {
++    const { width, height } = getComputedStyle(node.querySelector(".artboard-frame"));
++    return [parseFloat(width), parseFloat(height)];
++  }
++
++  function wantedTiles(card, node, scale, screen) {
++    const outer = onScreen(card);
++    const [w, h] = pictureSize(node).map((side) => side * state.camera.z);
++    const left = (outer.left + outer.right - w) / 2;
++    const top = (outer.top + outer.bottom - h) / 2;
++    // Of a tile on the screen.
++    const wide = ((TILE / scale) * w) / card.viewport[0];
++    const high = ((TILE / scale) * h) / card.viewport[1];
++    const more = Math.min(screen.width, screen.height) * TILES_AROUND;
++    const [across, down] = card.viewport.map((side) => Math.ceil((side * scale) / TILE));
++    const first = (from, size) => Math.max(0, Math.floor((-more - from) / size));
++    const last = (from, size, length, count) => Math.min(count - 1, Math.floor((length + more - from) / size));
++    const key = artboardRenderUrl(card, "");
++    const wants = [];
++    for (let y = first(top, high); y <= last(top, high, screen.height, down); y++) {
++      for (let x = first(left, wide); x <= last(left, wide, screen.width, across); x++) {
++        const atX = left + x * wide;
++        const atY = top + y * high;
++        wants.push({
++          id: card.id,
++          key,
++          scale,
++          x,
++          y,
++          url: `${artboardRenderUrl(card, scale)}&tile=${x},${y}`,
++          beside: atX < screen.width && atY < screen.height && atX + wide > 0 && atY + high > 0 ? 0 : 1,
++          far: Math.hypot(atX + wide / 2 - screen.width / 2, atY + high / 2 - screen.height / 2),
++        });
++      }
++    }
++    return wants;
++  }
++
++  function refreshTiles(screen) {
++    const wants = new Map();
++    const done = new Set(); // cards that have all they need, so that tiles of another scale may go
++    for (const card of state.cards) {
++      const node = card.kind === "artboard" ? state.cardDom.get(card.id) : null;
++      const img = node && node.querySelector(".artboard-img");
++      if (!img) continue;
++      const scale = tileScale(card, img);
++      if (!scale && !node.querySelector(".artboard-tile")) continue;
++      const tiles = scale ? wantedTiles(card, node, scale, screen) : [];
++      if (scale && node.querySelector(".artboard-tile")) tilesLayer(node, card); // the card may have another size
++      for (const tile of tiles) wants.set(tile.url, tile);
++      const missing = scale ? tiles.some((tile) => !tile.beside && !(state.tiles.get(tile.url) || {}).img) : wantedPicture(card, screen) || img.dataset.key !== artboardRenderUrl(card, "");
++      if (!missing) done.add(`${card.id} ${scale}`);
++    }
++    dropTiles((tile) => !getCard(tile.id) || [...TILE_SCALES, 0].some((s) => s !== tile.scale && done.has(`${tile.id} ${s}`)));
++    for (const url of wants.keys()) {
++      const tile = state.tiles.get(url);
++      if (tile && state.tiles.delete(url)) state.tiles.set(url, tile); // needed last
++    }
++    let spare = [...state.tiles.keys()].filter((url) => !wants.has(url)).length - TILES_KEPT;
++    dropTiles((tile, url) => !wants.has(url) && spare-- > 0);
++    state.tileWants = [...wants.values()].sort((a, b) => a.beside - b.beside || a.far - b.far);
++    startTiles();
++  }
++
++  // One that is on its way stays until it is there, as the board draws it anyway.
++  function dropTiles(which) {
++    for (const [url, tile] of state.tiles) {
++      if (!tile.img || !which(tile, url)) continue;
++      state.tiles.delete(url);
++      tile.img.remove();
++      URL.revokeObjectURL(tile.img.src);
++    }
++  }
++
++  function startTiles() {
++    if (Date.now() < state.tilesHeldUntil) return;
++    const most = state.tileMs > SLOW_TILE_MS ? SLOW_TILES_AT_ONCE : TILES_AT_ONCE;
++    let busy = [...state.tiles.values()].filter((tile) => !tile.img).length;
++    for (const want of state.tileWants) {
++      if (busy >= most) return;
++      if (state.tiles.has(want.url)) continue;
++      busy += 1;
++      loadTile(want);
++    }
++  }
++
++  async function loadTile(tile) {
++    const { id, key, scale, x, y, url, beside } = tile;
++    state.tiles.set(url, tile);
++    const began = performance.now();
++    const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders(), priority: beside ? "low" : "high" }).catch(() => null);
++    const blob = res && res.ok ? await res.blob().catch(() => null) : null;
++    const img = new Image();
++    if (blob) {
++      img.src = URL.createObjectURL(blob);
++      await img.decode().catch(() => {});
++      state.tileMs = performance.now() - began;
++    }
++    state.tiles.delete(url);
++    const card = getCard(id);
++    const node = state.cardDom.get(id);
++    const picture = node && node.querySelector(".artboard-img");
++    if (!blob || !img.naturalWidth) {
++      tileFailed(tile, res);
++    } else if (card && picture && picture.dataset.key === key && artboardRenderUrl(card, "") === key) {
++      Object.assign(img, { className: "artboard-tile", alt: "", draggable: false });
++      const side = TILE / scale;
++      Object.assign(img.style, { left: `${x * side}px`, top: `${y * side}px`, width: `${img.naturalWidth / scale}px`, height: `${img.naturalHeight / scale}px`, zIndex: scale });
++      tilesLayer(node, card).append(img);
++      state.tiles.set(url, { ...tile, img });
++    } else {
++      URL.revokeObjectURL(img.src); // of an older design
++    }
++    askPictures();
++  }
++
++  function tileFailed({ id, key, scale }, res) {
++    if (res && res.status === 429) {
++      holdTiles(clamp(Number(res.headers.get("retry-after")) || 5, 1, 60) * 1000);
++      return;
++    }
++    // Anything else says nothing about the design: the network or the server may be back soon.
++    if (!res || res.status !== 413) {
++      holdTiles(RENDER_RETRY_MS);
++      return;
++    }
++    // Too heavy for this scale: the next smaller one, until the design changes.
++    const known = state.tileLimits.get(id);
++    const most = known && known.key === key ? known.most : 8;
++    state.tileLimits.set(id, { key, most: Math.min(most, scale > TILE_SCALES[0] ? scale / 2 : 0) });
++  }
++
++  function holdTiles(ms) {
++    state.tilesHeldUntil = Date.now() + ms;
++    setTimeout(refreshPictures, ms + 50);
++  }
++
++  // As large as the design and scaled to its picture: a browser puts a picture on whole CSS pixels before it scales the board, which
++  // in pixels of the card would show from near.
++  function tilesLayer(node, card) {
++    const frame = node.querySelector(".artboard-frame");
++    let layer = frame.querySelector(".artboard-tiles");
++    if (!layer) {
++      layer = document.createElement("div");
++      layer.className = "artboard-tiles";
++      frame.append(layer);
++    }
++    const [width, height] = card.viewport;
++    const [w, h] = pictureSize(node);
++    Object.assign(layer.style, { width: `${width}px`, height: `${height}px`, transform: `scale(${w / width}, ${h / height})` });
++    return layer;
++  }
++
+   // Under the picture, until that is there. "" takes it away.
+   function showPreview(frame, preview) {
+     frame.classList.toggle("has-preview", Boolean(preview));

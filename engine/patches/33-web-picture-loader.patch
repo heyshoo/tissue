@@ -1,0 +1,510 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index 3f7af54..d6dc949 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -573,6 +573,12 @@ textarea {
+   100% { background-position: -200% 0; }
+ }
+ 
++/* The tiny picture of a design, until the real one lies over it. */
++.artboard-frame.has-preview {
++  background-size: 100% 100%;
++  background-repeat: no-repeat;
++}
++
+ .artboard-frame.is-failed {
+   position: relative;
+ }
+@@ -624,6 +630,11 @@ textarea {
+   -webkit-user-drag: none;
+ }
+ 
++/* No description over the preview meanwhile. */
++.artboard-img:not([src]) {
++  visibility: hidden;
++}
++
+ /* Note & Idea Cards */
+ 
+ .card-note,
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 128b732..485cc45 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -111,7 +111,16 @@
+     looks: new Map(),
+     reloadedAs: new Map(),
+     sseReconnectTimer: null,
+-    zoomBucketTimer: null,
++    start: null, // the first answers of the server, when they came with the page
++    ready: new Map(), // card -> { key, preview, objects }: what can be shown and had at once, while its picture has this key
++    picturesAt: "", // the server of stored pictures, when it is another one
++    pictureWants: [], // what the screen needs and does not have, best first
++    pictureJobs: new Map(), // card -> what is on its way
++    picturesHeldUntil: 0,
++    picturesAsked: false,
++    picturesTimer: null,
++    picturesZoom: 0,
++    sseFailures: 0,
+     hoverRaf: 0,
+     pendingHoverPoint: null,
+     toastTimer: null,
+@@ -421,18 +430,11 @@
+     };
+   }
+ 
+-  function currentScaleBucket() {
+-    const eff = state.camera.z * (window.devicePixelRatio || 1);
+-    if (eff < 0.7) return 0.5;
+-    if (eff < 1.4) return 1;
+-    return 2;
+-  }
+-
+-  function artboardRenderUrl(card, bucket) {
++  function artboardRenderUrl(card, scale) {
+     const rev = card.revision || "0";
+     // Always there: without it the address would be one that browsers were once told to keep for a year.
+     const look = state.looks.get(card.id) || 0;
+-    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}&as=${look}&scale=${bucket}`);
++    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}&as=${look}&scale=${scale}`);
+   }
+ 
+   // With each board the server says all of its counts, so what changed while this page was not connected shows too.
+@@ -440,6 +442,16 @@
+     for (const [cardId, look] of Object.entries(looks || {})) state.looks.set(cardId, look);
+   }
+ 
++  // After `takeLooks` and with the cards in place, as the key has the numbers of both.
++  function takeReady(ready) {
++    const { previews = {}, objects = {} } = ready || {};
++    state.ready = new Map(
++      state.cards
++        .filter((card) => card.kind === "artboard")
++        .map((card) => [card.id, { key: artboardRenderUrl(card, ""), preview: previews[card.id] || "", objects: { ...objects[card.id] } }])
++    );
++  }
++
+   function formatElShort(el) {
+     if (!el) return "";
+     if (el.idAttr) return `${el.tag}#${el.idAttr}`;
+@@ -632,12 +644,12 @@
+     return parseResponse(res);
+   }
+ 
+-  async function apiPost(op, body, projectOverride) {
++  async function apiPost(op, body, projectOverride, more = "") {
+     const proj = projectOverride !== undefined ? projectOverride : state.project;
+     const qs = proj ? `?project=${encodeURIComponent(proj)}` : "";
+     const writes = !READ_OPS.has(op);
+     try {
+-      const res = await fetch(onBoard(`/api/${op}${qs}`), {
++      const res = await fetch(onBoard(`/api/${op}${qs}${more}`), {
+         method: "POST",
+         credentials: "same-origin",
+         headers: buildHeaders({ "Content-Type": "application/json" }),
+@@ -951,8 +963,11 @@
+   async function checkAuthAndBoot() {
+     try {
+       state.board = new URLSearchParams(window.location.search).get("board");
+-      const me = await apiGet(onBoard("/api/auth/me"));
++      const start = document.getElementById("start");
++      state.start = start && safeJsonParse(start.textContent);
++      const me = state.start ? state.start.me : await apiGet(onBoard("/api/auth/me"));
+       if (me.board) state.board = me.board;
++      state.picturesAt = me.picturesAt || "";
+       state.auth = {
+         authRequired: Boolean(me.authRequired),
+         authenticated: me.authenticated !== false,
+@@ -1041,15 +1056,16 @@
+ 
+   async function loadProjects() {
+     try {
+-      const res = await apiPost("projects.list", {}, "");
++      // Who got the board with the page may not see a list.
++      const res = state.start ? {} : await apiPost("projects.list", {}, "");
+       if (Array.isArray(res.projects)) {
+         state.projects = res.projects;
+       }
+     } catch (_) {
+       // Fallback if server doesn't list projects yet
+-      if (!state.projects.length) {
+-        state.projects = [{ name: state.auth.defaultProject || "default", isDefault: true }];
+-      }
++    }
++    if (!state.projects.length) {
++      state.projects = [{ name: state.auth.defaultProject || "default", isDefault: true }];
+     }
+     renderProjectSelect();
+   }
+@@ -1156,7 +1172,9 @@
+   async function loadBoard(opts = {}) {
+     const project = state.project;
+     try {
+-      const data = await apiPost("board.get", {});
++      const first = state.start && state.start.board.project === project ? state.start : null;
++      state.start = null; // only once: later it is out of date
++      const data = first ? first.board : await apiPost("board.get", {}, project, "&ready=1");
+       if (state.project !== project) return;
+       state.loadError = null;
+       state.boardReady = true;
+@@ -1167,13 +1185,14 @@
+       state.agents = Array.isArray(data.agents) ? data.agents : [];
+       state.claims = Array.isArray(data.claims) ? data.claims : [];
+       if (data.selection) state.selection = data.selection;
++      takeReady(data.ready);
+       applyUnsavedTo(state.cards);
+-      renderBoard();
+-      renderPresence();
+       if (opts.fit !== false) {
+-        fitAll(false);
++        fitAll(false); // first: which pictures are asked for depends on where and how large they are seen
+         state.hasFittedProject = true;
+       }
++      renderBoard();
++      renderPresence();
+       retryFailedArtboards();
+       if (state.unsaved.size > 0) scheduleSaveRetry();
+       if (state.sse && state.sse.readyState === EventSource.CLOSED) connectSse();
+@@ -1207,6 +1226,7 @@
+     state.sse = es;
+ 
+     es.addEventListener("open", () => {
++      state.sseFailures = 0;
+       setConnStatus("live");
+     });
+ 
+@@ -1219,7 +1239,8 @@
+         state.sseReconnectTimer = setTimeout(() => {
+           state.sseReconnectTimer = null;
+           if (state.sse === es) connectSse();
+-        }, 5000);
++        }, 5000 * clamp(state.sseFailures - 2, 1, 6)); // less and less often, as many may be waiting
++        state.sseFailures += 1;
+       }
+       // Check if session expired when auth is enabled
+       if (state.auth.authRequired) {
+@@ -1261,11 +1282,11 @@
+         if (!validIds.has(id)) state.selectedIds.delete(id);
+       }
+ 
+-      renderBoard();
+       if (!state.hasFittedProject && state.cards.length > 0) {
+         fitAll(false);
+         state.hasFittedProject = true;
+       }
++      renderBoard();
+ 
+       if (state.edit.cardId) {
+         const nextCard = getCard(state.edit.cardId);
+@@ -1378,25 +1399,7 @@
+ 
+     dom.btnZoomReset.textContent = `${Math.round(z * 100)}%`;
+ 
+-    scheduleArtboardScaleRefresh();
+-  }
+-
+-  function scheduleArtboardScaleRefresh() {
+-    if (state.zoomBucketTimer) clearTimeout(state.zoomBucketTimer);
+-    state.zoomBucketTimer = setTimeout(() => {
+-      state.zoomBucketTimer = null;
+-      const bucket = currentScaleBucket();
+-      for (const card of state.cards) {
+-        if (card.kind !== "artboard") continue;
+-        const node = state.cardDom.get(card.id);
+-        if (!node) continue;
+-        const img = node.querySelector(".artboard-img");
+-        const frame = node.querySelector(".artboard-frame");
+-        if (img && frame && img.dataset.bucket !== String(bucket)) {
+-          updateArtboardImage(img, frame, card, false);
+-        }
+-      }
+-    }, 180);
++    askPicturesAfterMove();
+   }
+ 
+   function cancelCameraAnim() {
+@@ -1527,68 +1530,208 @@
+   }
+ 
+   // =========================================================================
+-  // Flicker-free Artboard Image Loader
++  // Pictures of artboards
+   // =========================================================================
++  // One list of what the screen needs now, best first, and a few requests at a time. A picture that is
++  // shown stays until a better or a newer one is ready to be painted.
++
++  // Pixels for each CSS pixel of the design. The server draws nothing smaller than the first.
++  const PICTURE_SCALES = [0.25, 0.5, 1, 2];
++  // Nobody sees that a picture is stretched by this much.
++  const PICTURE_STRETCH = 1.15;
++  const PICTURES_AT_ONCE = 16;
++  const LARGE_AT_ONCE = 4; // from scale 1 on
++  const PICTURES_SETTLE_MS = 180;
++
++  // What of this card should be loaded now, or null. Tiles for a deep zoom would be more entries of one card.
++  function wantedPicture(card, screen) {
++    const node = state.cardDom.get(card.id);
++    const img = node && node.querySelector(".artboard-img");
++    if (!img) return null;
++    const { x, y, z } = state.camera;
++    const left = x + card.x * z;
++    const top = y + card.y * z;
++    const right = left + Math.max(card.w || 160, 1) * z;
++    const bottom = top + Math.max(card.h || 80, 1) * z;
++    const outX = Math.max(-right, left - screen.width);
++    const outY = Math.max(-bottom, top - screen.height);
++    if (outX > screen.width || outY > screen.height) return null; // more than one screen away
++    const visible = outX < 0 && outY < 0;
++    const close = outX < screen.width / 2 && outY < screen.height / 2;
++    const key = artboardRenderUrl(card, "");
++    const fresh = img.dataset.key === key;
++    const designWidth = Array.isArray(card.viewport) && card.viewport[0] > 0 ? card.viewport[0] : card.w || 1;
++    const need = ((right - left) * (window.devicePixelRatio || 1)) / designWidth / PICTURE_STRETCH;
++    // Sharp before it comes into view. Farther away the smallest will do.
++    const scale = close ? PICTURE_SCALES.find((s) => s >= need) || 2 : PICTURE_SCALES[0];
++    if (fresh && Number(img.dataset.scale) >= scale) return null;
++    const url = artboardRenderUrl(card, scale);
++    // One that just failed is not asked for again on every repaint.
++    if (img.dataset.failedUrl === url && Date.now() - Number(img.dataset.failedAt || 0) < RENDER_RETRY_MS) return null;
++    return {
++      id: card.id,
++      key,
++      scale,
++      url,
++      beside: visible ? 0 : 1,
++      soft: fresh ? 1 : 0, // nothing there, or an outdated one, before one that is only too small
++      far: Math.hypot((left + right - screen.width) / 2, (top + bottom - screen.height) / 2),
++    };
++  }
+ 
+-  function updateArtboardImage(img, frame, card, forceReload) {
+-    const bucket = currentScaleBucket();
+-    const nextUrl = artboardRenderUrl(card, bucket);
+-    if (!forceReload && img.dataset.currentUrl === nextUrl) {
++  function refreshPictures() {
++    const screen = dom.viewport.getBoundingClientRect();
++    const wants = [];
++    for (const card of state.cards) {
++      const want = card.kind === "artboard" ? wantedPicture(card, screen) : null;
++      if (want) wants.push(want);
++    }
++    wants.sort((a, b) => a.beside - b.beside || a.soft - b.soft || a.far - b.far);
++    // What no longer helps makes room. One that is smaller than wanted by now may finish: it is on its way.
++    const byId = new Map(wants.map((want) => [want.id, want]));
++    for (const [id, job] of state.pictureJobs) {
++      const want = byId.get(id);
++      if (want && want.key === job.key && job.scale <= want.scale) continue;
++      state.pictureJobs.delete(id);
++      job.next.src = ""; // ends the request
++    }
++    state.pictureWants = wants;
++    startPictures();
++  }
++
++  function startPictures() {
++    if (Date.now() < state.picturesHeldUntil) return;
++    const jobs = state.pictureJobs;
++    let large = [...jobs.values()].filter((job) => job.scale >= 1).length;
++    for (const want of state.pictureWants) {
++      if (jobs.size >= PICTURES_AT_ONCE) return;
++      if (jobs.has(want.id) || (want.scale >= 1 && large >= LARGE_AT_ONCE)) continue;
++      if (want.scale >= 1) large += 1;
++      loadPicture(want);
++    }
++  }
++
++  // The name of a stored picture, which the server says with the board: it is had without asking the board.
++  function storedPicture(card, scale) {
++    const ready = state.ready.get(card.id);
++    return (ready && ready.key === artboardRenderUrl(card, "") && ready.objects[scale]) || null;
++  }
++
++  async function loadPicture({ id, key, scale, url, beside }) {
++    const next = new Image();
++    const job = { key, scale, next };
++    state.pictureJobs.set(id, job);
++    next.fetchPriority = beside ? "low" : "high";
++    const stored = storedPicture(getCard(id), scale);
++    let held = false;
++    const ready = await new Promise((done) => {
++      next.onerror = () => done(false);
++      next.onload = () => {
++        // Decoded first, so that nothing flickers. A page in the background may never get to that.
++        setTimeout(done, 1000, true);
++        next.decode().then(() => done(true), () => done(true));
++      };
++      next.src = stored ? onBoard(`${state.picturesAt}/picture/${stored}`) : url;
++    });
++    if (!ready && stored && state.pictureJobs.get(id) === job) {
++      // An <img> does not say why. Too many requests are no reason to ask the board instead.
++      held = Date.now() < state.picturesHeldUntil || holdPictures(await fetch(onBoard(`/picture/${stored}`)).catch(() => null));
++    }
++    if (state.pictureJobs.get(id) !== job) return; // stopped
++    state.pictureJobs.delete(id);
++    const card = getCard(id);
++    const node = state.cardDom.get(id);
++    if (held) {
++      // It keeps its name, and is asked for again later.
++    } else if (!ready && stored) {
++      // Gone since, or its server is: the board has it, or draws it.
++      const known = state.ready.get(id);
++      if (known && known.objects[scale] === stored) delete known.objects[scale];
++    } else if (card && node && artboardRenderUrl(card, "") === key) {
++      showPicture(node, card, next, { key, scale, url, ready });
++    }
++    askPictures();
++  }
++
++  // After "too many requests" nothing is asked for until that is allowed again. Whether `res` says so.
++  function holdPictures(res) {
++    if (!res || res.status !== 429) return false;
++    const wait = clamp(Number(res.headers.get("retry-after")) || 5, 1, 60) * 1000;
++    state.picturesHeldUntil = Date.now() + wait;
++    setTimeout(refreshPictures, wait + 50);
++    return true;
++  }
++
++  function showPicture(node, card, next, { key, scale, url, ready }) {
++    const frame = node.querySelector(".artboard-frame");
++    const old = frame.querySelector(".artboard-img");
++    frame.classList.remove("is-loading");
++    if (!ready) {
++      old.dataset.failedUrl = url;
++      old.dataset.failedAt = String(Date.now());
++      showArtboardError(old, frame, card.id, url);
+       return;
+     }
+-    if (!forceReload && img.dataset.pendingUrl === nextUrl) {
++    clearArtboardError(frame);
++    // Where its memory is short the server draws smaller than asked.
++    if (old.dataset.key === key && old.naturalWidth >= next.naturalWidth) {
++      old.dataset.scale = String(scale);
+       return;
+     }
+-    // A render that just failed is not asked for again on every repaint.
+-    if (
+-      !forceReload &&
+-      img.dataset.failedUrl === nextUrl &&
+-      Date.now() - Number(img.dataset.failedAt || 0) < RENDER_RETRY_MS
+-    ) {
++    next.className = "artboard-img";
++    next.alt = old.alt;
++    next.draggable = false;
++    Object.assign(next.dataset, { key, scale, currentUrl: url });
++    old.replaceWith(next);
++    if (!frame.classList.contains("has-preview")) return;
++    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
++      showPreview(frame, "");
+       return;
+     }
+-    img.dataset.pendingUrl = nextUrl;
+-    img.dataset.bucket = String(bucket);
++    const done = () => showPreview(frame, "");
++    next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }).finished.then(done, done);
++  }
+ 
+-    const loaded = () => {
+-      if (img.dataset.pendingUrl !== nextUrl) return;
+-      img.dataset.currentUrl = nextUrl;
+-      delete img.dataset.pendingUrl;
+-      delete img.dataset.failedUrl;
+-      frame.classList.remove("is-loading");
+-      clearArtboardError(frame);
+-    };
+-    const failed = () => {
+-      if (img.dataset.pendingUrl !== nextUrl) return;
+-      // Forget the pending URL, or the same request would be skipped forever.
+-      delete img.dataset.pendingUrl;
+-      img.dataset.failedUrl = nextUrl;
+-      img.dataset.failedAt = String(Date.now());
+-      frame.classList.remove("is-loading");
+-      showArtboardError(img, frame, card.id, nextUrl);
+-    };
++  // Under the picture, until that is there. "" takes it away.
++  function showPreview(frame, preview) {
++    frame.classList.toggle("has-preview", Boolean(preview));
++    frame.style.backgroundImage = preview ? `url("data:image/png;base64,${preview}")` : "";
++  }
++
++  // At the end of this turn, once for all the cards that ask.
++  function askPictures() {
++    if (state.picturesAsked) return;
++    state.picturesAsked = true;
++    queueMicrotask(() => {
++      state.picturesAsked = false;
++      refreshPictures();
++    });
++  }
+ 
++  // Also on the way, as other cards come into view. Only a zoom is waited for: until it ends nobody knows the scale.
++  function askPicturesAfterMove() {
++    const { z } = state.camera;
++    if (state.picturesTimer && state.picturesZoom === z) return;
++    clearTimeout(state.picturesTimer);
++    state.picturesZoom = z;
++    state.picturesTimer = setTimeout(() => {
++      state.picturesTimer = null;
++      refreshPictures();
++    }, PICTURES_SETTLE_MS);
++  }
++
++  function updateArtboardImage(img, frame, card, forceReload) {
++    if (forceReload) {
++      delete img.dataset.key;
++      delete img.dataset.failedUrl;
++    }
+     if (!img.dataset.currentUrl) {
+-      frame.classList.add("is-loading");
+-      img.onload = loaded;
+-      img.onerror = failed;
+-      img.src = nextUrl;
+-      return;
++      const ready = state.ready.get(card.id);
++      const preview = ready && ready.key === artboardRenderUrl(card, "") ? ready.preview : "";
++      showPreview(frame, preview);
++      frame.classList.toggle("is-loading", !preview && !img.dataset.failedUrl);
+     }
+-
+-    // Offscreen preload -> swap on onload for zero flicker
+-    const pre = new Image();
+-    pre.decoding = "async";
+-    pre.onload = () => {
+-      if (img.dataset.pendingUrl === nextUrl) {
+-        img.onload = null;
+-        img.onerror = null;
+-        img.src = nextUrl;
+-        loaded();
+-      }
+-    };
+-    pre.onerror = failed;
+-    pre.src = nextUrl;
++    askPictures();
+   }
+ 
+   // An artboard that could not be rendered says so on the card, with the server's reason and a
+@@ -1610,7 +1753,7 @@
+       retry.addEventListener("click", (e) => {
+         e.stopPropagation();
+         const card = getCard(cardId);
+-        if (card) updateArtboardImage(img, frame, card, true);
++        if (card) updateArtboardImage(frame.querySelector(".artboard-img"), frame, card, true);
+       });
+       box.append(title, detail, retry);
+       frame.appendChild(box);
+@@ -1623,7 +1766,15 @@
+     detail.textContent = "";
+     // An <img> cannot say why it failed; ask the same URL for the server's reason.
+     fetch(url, { credentials: "same-origin", headers: buildHeaders() })
+-      .then((res) => (res.ok ? null : res.json().catch(() => null)))
++      .then((res) => {
++        if (img.dataset.failedUrl === url && holdPictures(res)) {
++          // Nothing is wrong with the card.
++          delete img.dataset.failedUrl;
++          clearArtboardError(frame);
++          frame.classList.toggle("is-loading", !img.dataset.currentUrl && !frame.classList.contains("has-preview"));
++        }
++        return res.ok ? null : res.json().catch(() => null);
++      })
+       .then((body) => {
+         if (!box.isConnected || img.dataset.failedUrl !== url) return;
+         if (body && body.error) {

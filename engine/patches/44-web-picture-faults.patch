@@ -1,0 +1,291 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 71c49a6..4be9617 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -124,6 +124,7 @@
+     picturesZoom: 0,
+     picturesFull: false, // more than this screen gets
+     picturesHad: new Set(), // addresses that have been loaded
++    failures: 0, // so that each has a number: only the last one of an <img> asks again
+     photos: new Map(), // the address of an image card's file -> { longest: its longer side, 0 when there may be no copies, copies: side -> address }, see PHOTO_SIDES
+     photosMade: Promise.resolve(), // when no copy is being made
+     photoSizes: new Map(), // address -> bytes of the file, once the server said it
+@@ -377,8 +378,9 @@
+     if (/^https?:\/\//i.test(raw)) {
+       return raw;
+     }
+-    // A file of the board: it can be anywhere in its folder, and have any name.
+-    return onBoard(`/render/${encodeURIComponent(project)}/${encodeURIComponent(card.id)}?file=${encodeURIComponent(basename(raw))}`);
++    // A file of the board: it can be anywhere in its folder, and have any name. The numbers are for another file under the same name, as for an artboard.
++    const look = `rev=${encodeURIComponent(card.revision || "0")}&as=${state.looks.get(card.id) || 0}`;
++    return onBoard(`/render/${encodeURIComponent(project)}/${encodeURIComponent(card.id)}?file=${encodeURIComponent(basename(raw))}&${look}`);
+   }
+ 
+   function getCard(id) {
+@@ -1252,6 +1254,7 @@
+     es.addEventListener("open", () => {
+       state.sseFailures = 0;
+       setConnStatus("live");
++      askFailedAgain();
+     });
+ 
+     es.addEventListener("error", () => {
+@@ -1685,8 +1688,8 @@
+     const have = Number(img.dataset.scale);
+     if (fresh && (have === scale || (have > scale && !state.picturesFull))) return null;
+     const url = photo ? key : artboardRenderUrl(card, scale);
+-    // One that just failed is not asked for again on every repaint.
+-    if (img.dataset.failedUrl === url && Date.now() - Number(img.dataset.failedAt || 0) < RENDER_RETRY_MS) return null;
++    // One that failed is not asked for again on every repaint, see askLater.
++    if (img.dataset.failedUrl === url && Date.now() < Number(img.dataset.askAgainAt)) return null;
+     return {
+       id: card.id,
+       key,
+@@ -1886,6 +1889,11 @@
+     });
+   }
+ 
++  // Nothing is known of the file, not even whether there may be copies: reading it failed, once.
++  function isUnknown(photo) {
++    return !photo || photo.longest === Infinity;
++  }
++
+   // The file of an image card, or a copy of it.
+   async function showPhoto({ id, key, scale }, job) {
+     const { next } = job;
+@@ -1923,16 +1931,24 @@
+         copy = state.photos.get(key)?.copies.get(scale);
+       }
+       if (stopped()) return;
+-      at = copy || (file ? URL.createObjectURL(file) : res ? "" : key);
++      // Not the whole file because there was no room for a moment to make a small one: what is shown stays, and a little later there may be.
++      const later = file && mayCopy(state.photos.get(key), scale);
++      at = copy || (file && !later ? URL.createObjectURL(file) : res ? "" : key);
+     }
+     const ready = Boolean(at) && (await loadImage(next, at, seen));
+-    if (!ready && !res && !stopped() && Date.now() >= state.picturesHeldUntil) holdPictures(await fetch(key).catch(() => null)); // an <img> does not say why
++    if (!ready && !res && !copy && !stopped() && Date.now() >= state.picturesHeldUntil) {
++      res = await fetch(key).catch(() => null); // an <img> does not say why
++      holdPictures(res);
++    }
+     if (ready) state.picturesHad.add(key);
+     if (at && at !== copy && at !== key) URL.revokeObjectURL(at);
+     if (stopped()) return;
+     state.pictureJobs.delete(id);
+     // Safari's copies end with its network process, which it may end when memory is short. The next one is made from the file.
+-    if (!ready && copy) state.photos.get(key)?.copies.delete(scale);
++    if (!ready && copy) {
++      state.photos.get(key)?.copies.delete(scale);
++      URL.revokeObjectURL(copy);
++    }
+     const card = getCard(id);
+     const old = card && shownPicture(card);
+     if (!old || pictureKey(card) !== key) {
+@@ -1945,14 +1961,15 @@
+       next.draggable = false;
+       Object.assign(next.dataset, { key, scale: copy ? scale : Infinity });
+       letGo(old, next);
+-    } else if (Date.now() >= state.picturesHeldUntil) {
+-      Object.assign(old.dataset, { failedUrl: key, failedAt: Date.now() });
+-      if (!old.hasAttribute("src")) old.src = key; // the browser shows that it is broken
++    } else if (Date.now() >= state.picturesHeldUntil && !askLater(old, key, res) && !old.hasAttribute("src")) {
++      old.src = key; // the browser shows that it is broken
+     }
+   }
+ 
+   async function copyPhoto(key, file, sides) {
+     let photo = state.photos.get(key);
++    sides = sides.filter((side) => !photo?.copies.has(side)); // made meanwhile, for the same card before it was moved away and back
++    if (!sides.length) return;
+     if (!photo) {
+       const start = await file.slice(0, 4096).text(); // throws when the file ended with Safari's network process: then nothing is known of it
+       // The first bytes say what it is, and not its name: a JPEG begins with three that are no text. All others may be transparent.
+@@ -1961,7 +1978,12 @@
+       // What moves would stand still, and an SVG is sharp at any size.
+       if (/svg/.test(file.type) || /^GIF8|ANIM|acTL|avis/.test(start)) return;
+     }
+-    const whole = await createImageBitmap(file); // unlike an <img> it can be closed, and is gone then
++    // Unlike an <img> it can be closed, and is gone then. What fails for want of memory may do so once: a second time it is no picture for this.
++    const whole = await createImageBitmap(file).catch((err) => {
++      if (isUnknown(photo)) photo.longest = 0;
++      else if (!photo.longest) photo.longest = Infinity;
++      throw err;
++    });
+     photo.longest = Math.max(whole.width, whole.height);
+     for (const side of new Set(sides)) {
+       if (!mayCopy(photo, side)) continue;
+@@ -1975,7 +1997,7 @@
+         photo.copies.set(side, canvas.toDataURL(photo.type, 0.9)); // some 10 KB that the page has itself: it must be there whatever else ends
+       } else {
+         const copy = await new Promise((done) => canvas.toBlob(done, photo.type, 0.9));
+-        if (copy) photo.copies.set(side, URL.createObjectURL(copy));
++        if (copy && state.photos.get(key) === photo) photo.copies.set(side, URL.createObjectURL(copy));
+       }
+       canvas.width = 0; // Safari keeps a canvas for a while
+     }
+@@ -2005,8 +2027,7 @@
+     const old = frame.querySelector(".artboard-img");
+     frame.classList.remove("is-loading");
+     if (!ready) {
+-      old.dataset.failedUrl = url;
+-      old.dataset.failedAt = String(Date.now());
++      Object.assign(old.dataset, { failedUrl: url, askAgainAt: Infinity, passing: "yes", failure: (state.failures += 1) });
+       pictureFailed(old, frame, card.id, key, url);
+       return;
+     }
+@@ -2020,6 +2041,7 @@
+     next.alt = old.alt;
+     next.draggable = false;
+     Object.assign(next.dataset, { key, scale, currentUrl: url });
++    for (const name of ["failedUrl", "triedUrl", "passing"]) delete next.dataset[name]; // of one that was let go
+     state.picturesKept.delete(url);
+     letGo(old, next, old.dataset.key === key);
+     // Sharp parts of an older design go with its picture, all at once.
+@@ -2165,6 +2187,7 @@
+ 
+   async function loadTile(tile) {
+     const { id, key, scale, x, y, url, beside } = tile;
++    const asked = state.cardDom.get(id);
+     state.tiles.set(url, tile);
+     const began = performance.now();
+     const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders(), priority: beside ? "low" : "high" }).catch(() => null);
+@@ -2179,7 +2202,7 @@
+     const node = state.cardDom.get(id);
+     const picture = node && node.querySelector(".artboard-img");
+     if (!ready || !img.naturalWidth) {
+-      tileFailed(tile, res);
++      tileFailed(tile, res, node === asked);
+     } else if (card && picture && picture.dataset.key === key && artboardRenderUrl(card, "") === key) {
+       Object.assign(img, { className: "artboard-tile", alt: "", draggable: false });
+       const side = TILE / scale;
+@@ -2190,20 +2213,23 @@
+     askPictures();
+   }
+ 
+-  function tileFailed({ id, key, scale }, res) {
++  // `stayed`: the card was on the board all the time. If not, that there is no such part says nothing of the card that undo brought back.
++  function tileFailed({ id, key, scale }, res, stayed) {
+     if (res && res.status === 429) {
+       holdTiles(clamp(Number(res.headers.get("retry-after")) || 5, 1, 60) * 1000);
+       return;
+     }
++    const none = res && (res.status === 400 || res.status === 404); // the board has no such part, or no such card any more
++    if (none && !stayed) return;
+     // Anything else says nothing about the design: the network or the server may be back soon.
+-    if (!res || res.status !== 413) {
++    if (!res || (res.status !== 413 && !none)) {
+       holdTiles(RENDER_RETRY_MS);
+       return;
+     }
+     // Too heavy for this scale: the next smaller one, until the design changes.
+     const known = state.tileLimits.get(id);
+     const most = known && known.key === key ? known.most : 8;
+-    state.tileLimits.set(id, { key, most: Math.min(most, scale > TILE_SCALES[0] ? scale / 2 : 0) });
++    state.tileLimits.set(id, { key, most: Math.min(most, scale > TILE_SCALES[0] && !none ? scale / 2 : 0) });
+   }
+ 
+   function holdTiles(ms) {
+@@ -2274,27 +2300,55 @@
+   // Most failures pass by themselves: a heavy page took all of the board's memory for a moment. So what is shown stays, and the
+   // same picture is asked for again, before anybody hears of it.
+   const PICTURE_WAITS_MS = [1000, 4000, 15000];
++  // Then it is asked for only when the page looks at what it needs, and no sooner than this. What the server refuses may still be put right
++  // without a word to the page: a file that was missing is there.
++  const REFUSED_MS = 60000;
+ 
+-  async function pictureFailed(img, frame, cardId, key, url) {
++  // Whether the picture that failed with this answer comes by itself. `askAgainAt` keeps everybody else from asking meanwhile.
++  function askLater(img, url, res, soon = false) {
++    const held = holdPictures(res);
++    const lasting = !held && res && !res.ok && res.status < 500;
+     const tries = img.dataset.triedUrl === url ? Number(img.dataset.tries) : 0;
++    const again = held || (!lasting && tries < PICTURE_WAITS_MS.length);
++    Object.assign(img.dataset, { failedUrl: url, triedUrl: url, tries: again && !held ? tries + 1 : tries });
++    const failure = String((state.failures += 1));
++    img.dataset.failure = failure;
++    img.dataset.askAgainAt = again ? Infinity : Date.now() + (lasting ? REFUSED_MS : PICTURE_WAITS_MS[PICTURE_WAITS_MS.length - 1]);
++    if (lasting) delete img.dataset.passing;
++    else img.dataset.passing = "yes";
++    if (again) {
++      setTimeout(() => {
++        if (img.dataset.failure !== failure) return;
++        delete img.dataset.failedUrl;
++        askPictures();
++      }, held || soon ? 0 : PICTURE_WAITS_MS[tries]);
++    }
++    return again;
++  }
++
++  // The page is connected again: what failed while the server was away, or still waits for an answer, is worth a try now.
++  function askFailedAgain() {
++    for (const img of dom.stage.querySelectorAll("img[data-passing]")) {
++      for (const name of ["failedUrl", "triedUrl", "passing"]) delete img.dataset[name];
++    }
++    askPictures();
++  }
++
++  async function pictureFailed(img, frame, cardId, key, url) {
++    const { failure } = img.dataset;
+     frame.classList.toggle("is-loading", !img.dataset.currentUrl && !frame.classList.contains("has-preview"));
+     // An <img> cannot say why it failed; ask the same URL for the server's reason.
+     const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders() }).catch(() => null);
+     const body = res && !res.ok ? await res.json().catch(() => null) : null;
+     const card = getCard(cardId);
+-    if (!img.isConnected || img.dataset.failedUrl !== url || !card || artboardRenderUrl(card, "") !== key) return; // or the design is another one by now
+-    const held = holdPictures(res);
+-    const lasting = res && !res.ok && res.status < 500;
+-    if (!held && (lasting || tries >= PICTURE_WAITS_MS.length)) {
+-      frame.classList.remove("is-loading");
+-      showArtboardError(img, frame, cardId, res ? body : { error: "The server could not be reached." });
++    if (!img.isConnected || img.dataset.failedUrl !== url || img.dataset.failure !== failure) return;
++    if (!card || artboardRenderUrl(card, "") !== key) {
++      delete img.dataset.failedUrl; // the design is another one by now, but may be this one again
+       return;
+     }
+-    Object.assign(img.dataset, { triedUrl: url, tries: held ? tries : tries + 1 });
+-    setTimeout(() => {
+-      if (img.dataset.failedUrl === url) delete img.dataset.failedUrl;
+-      askPictures();
+-    }, held || res?.ok ? 0 : PICTURE_WAITS_MS[tries]);
++    if (askLater(img, url, res, res?.ok)) return;
++    frame.classList.remove("is-loading");
++    showArtboardError(img, frame, cardId, res ? body : { error: "The server could not be reached." });
+   }
+ 
+   // An artboard that could not be rendered says so on the card, with the server's reason and a
+@@ -2383,6 +2437,8 @@
+       if (!seen.has(id)) {
+         node.remove();
+         state.cardDom.delete(id);
++        state.tileLimits.delete(id); // its tiles may have been refused because it was going
++        askPictures(); // also lets go what the page has of it
+       }
+     }
+ 
+@@ -5232,14 +5288,21 @@
+       return;
+     }
+     let less = "";
+-    const picture = pictureOf(card).then((got) => {
+-      ({ less } = got);
+-      return got.blob;
+-    });
++    let why = "The browser did not allow copying";
++    const picture = pictureOf(card).then(
++      (got) => {
++        ({ less } = got);
++        return got.blob;
++      },
++      (err) => {
++        why = err.message || "Copying failed";
++        throw err;
++      }
++    );
+     navigator.clipboard
+       .write([new ClipboardItem({ "image/png": picture })])
+       .then(() => (less ? showToast(`Copied ${less}`, { color: "var(--warn)", duration: 9000 }) : showToast("Copied as PNG")))
+-      .catch(() => showToast("The browser did not allow copying", { color: "var(--warn)" }));
++      .catch(() => showToast(why, { color: "var(--warn)" }));
+   }
+ 
+   async function duplicateCard(card) {

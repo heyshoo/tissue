@@ -1,0 +1,12 @@
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -1834,7 +1834,8 @@
+ 
+       const drawX = draggingCardId === card.id ? state.gesture.curX : card.x;
+       const drawY = draggingCardId === card.id ? state.gesture.curY : card.y;
+-      el.style.transform = `translate3d(${drawX}px, ${drawY}px, 0)`;
++      // Not translate3d: Safari then keeps each card at its full size, three times, which made a board of 100 cards crash on iPhones.
++      el.style.transform = `translate(${drawX}px, ${drawY}px)`;
+       el.style.width = `${Math.max(card.w || 160, 1)}px`;
+       el.style.height = `${Math.max(card.h || 80, 1)}px`;
+ 

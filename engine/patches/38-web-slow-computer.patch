@@ -1,0 +1,201 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 923e961..d21427e 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -2874,6 +2874,7 @@
+       overflowOpen: false,
+       netFailOpen: false,
+       busy: true,
++      early: [], // clicks in it before the server said what is where
+     };
+     state.selectedIds.clear();
+     state.selectedIds.add(cardId);
+@@ -2916,6 +2917,7 @@
+       overflowOpen: false,
+       netFailOpen: false,
+       busy: false,
++      early: [],
+     };
+     dom.modePill.textContent = "Board";
+     dom.modePill.classList.remove("is-edit");
+@@ -2946,8 +2948,13 @@
+       state.edit.hoverEl = null;
+       renderInspector();
+       renderEditOverlay();
++      for (const { at, x, y, time } of state.edit.early.splice(0)) {
++        const hit = hitTestActiveArtboard(at);
++        if (hit) tapElement(hit, x, y, time);
++      }
+     } catch (err) {
+       if (state.edit.cardId === cardId) {
++        state.edit.early = [];
+         showToast(err.message || "Failed to inspect artboard", { color: "var(--danger)" });
+       }
+     } finally {
+@@ -2970,14 +2977,13 @@
+     };
+   }
+ 
+-  function hitTestActiveArtboard(clientX, clientY) {
++  function hitTestActiveArtboard(world) {
+     const cardId = state.edit.cardId;
+     const inspect = state.edit.inspect;
+     if (!cardId || !inspect || !Array.isArray(inspect.elements)) return null;
+     const card = getCard(cardId);
+     if (!card) return null;
+ 
+-    const world = screenToWorld(clientX, clientY);
+     if (
+       world.x < card.x ||
+       world.x > card.x + card.w ||
+@@ -3328,12 +3334,12 @@
+     if (type === "project") {
+       dom.inputProjectName.value = "";
+       dom.errorProject.classList.add("is-hidden");
+-      setTimeout(() => dom.inputProjectName.focus(), 20);
++      focusInModal(dom.inputProjectName);
+     } else if (type === "slide") {
+       dom.inputSlideTitle.value = "";
+       dom.inputSlidePath.value = "";
+       dom.errorSlide.classList.add("is-hidden");
+-      setTimeout(() => dom.inputSlideTitle.focus(), 20);
++      focusInModal(dom.inputSlideTitle);
+     } else if (type === "pdf") {
+       dom.errorPdf.classList.add("is-hidden");
+       dom.pdfExportStatus.classList.add("is-hidden");
+@@ -3359,7 +3365,7 @@
+         dom.inputPdfScope.value = "all";
+         state.modal.selectedArtboardIds = [];
+       }
+-      setTimeout(() => dom.btnPdfSubmit.focus(), 20);
++      focusInModal(dom.btnPdfSubmit);
+     } else if (type === "text") {
+       dom.modalTextTitle.textContent = config.title || "Edit Text";
+       dom.modalTextLabel.textContent = config.label || "Text";
+@@ -3376,18 +3382,22 @@
+       dom.inputTextValue.value = config.initialValue || "";
+       dom.inputTextValue.placeholder = config.placeholder || "Write here...";
+       dom.errorText.classList.add("is-hidden");
+-      setTimeout(() => {
+-        dom.inputTextValue.focus();
+-        const len = dom.inputTextValue.value.length;
+-        if (config.cursorAtEnd) {
+-          dom.inputTextValue.setSelectionRange(len, len);
+-        } else {
+-          dom.inputTextValue.select();
+-        }
+-      }, 20);
++      const len = dom.inputTextValue.value.length;
++      dom.inputTextValue.setSelectionRange(config.cursorAtEnd ? len : 0, len);
++      focusInModal(dom.inputTextValue);
+     }
+   }
+ 
++  // At once: on a slow computer a timer comes after the first keys. They were lost, or the cursor jumped to the end between them.
++  // The timer is only for a click or tap that takes the focus away again when it ends.
++  function focusInModal(field) {
++    const opened = state.modal;
++    field.focus();
++    setTimeout(() => {
++      if (state.modal === opened && !dom.modalBackdrop.contains(document.activeElement)) field.focus();
++    }, 20);
++  }
++
+   function closeModal() {
+     state.modal = null;
+     dom.modalBackdrop.classList.add("is-hidden");
+@@ -3884,7 +3894,7 @@
+     // Artboard Edit Mode
+     if (state.edit.cardId) {
+       const grip = e.target && e.target.closest ? e.target.closest(".edit-handle") : null;
+-      const hit = grip ? state.edit.selectedEl : movableEl(hitTestActiveArtboard(e.clientX, e.clientY));
++      const hit = grip ? state.edit.selectedEl : movableEl(hitTestActiveArtboard(screenToWorld(e.clientX, e.clientY)));
+       const chosen = state.edit.selectedEl;
+       // A finger moves only what is chosen already; anywhere else it moves the board.
+       const drags = hit && (!isTouch || (chosen && chosen.selector === hit.selector));
+@@ -4065,7 +4075,7 @@
+           state.hoverRaf = 0;
+           const pt = state.pendingHoverPoint;
+           if (!pt || !state.edit.cardId) return;
+-          const hit = hitTestActiveArtboard(pt.x, pt.y);
++          const hit = hitTestActiveArtboard(screenToWorld(pt.x, pt.y));
+           const prevSel = state.edit.hoverEl && state.edit.hoverEl.selector;
+           const nextSel = hit && hit.selector;
+           if (prevSel !== nextSel) {
+@@ -4077,8 +4087,8 @@
+     }
+   }
+ 
+-  function handleCardTapOrDoubleTap(cardId, clientX, clientY) {
+-    const now = performance.now();
++  // `now` is when the finger or the button went up, not when a busy page got to it.
++  function handleCardTapOrDoubleTap(cardId, clientX, clientY, now) {
+     const prev = state.lastTap;
+     const isDouble =
+       prev.cardId === cardId &&
+@@ -4136,7 +4146,7 @@
+         }
+         saveCardLayout(g.cardId, { x: nx, y: ny });
+       } else {
+-        handleCardTapOrDoubleTap(g.cardId, e.clientX, e.clientY);
++        handleCardTapOrDoubleTap(g.cardId, e.clientX, e.clientY, e.timeStamp);
+       }
+       return;
+     }
+@@ -4144,7 +4154,7 @@
+     if (g.type === "panOrSelect") {
+       if (!g.moved) {
+         selectOnly(g.cardId, true);
+-        handleCardTapOrDoubleTap(g.cardId, e.clientX, e.clientY);
++        handleCardTapOrDoubleTap(g.cardId, e.clientX, e.clientY, e.timeStamp);
+       }
+       return;
+     }
+@@ -4172,17 +4182,11 @@
+ 
+     if (g.type === "editTap" || g.type === "elementDrag") {
+       if (!g.moved) {
+-        const hit = hitTestActiveArtboard(e.clientX, e.clientY);
++        const hit = hitTestActiveArtboard(screenToWorld(e.clientX, e.clientY));
+         if (hit) {
+-          const now = performance.now();
+-          const again =
+-            now - state.lastTap.time < 340 &&
+-            state.lastTap.cardId === hit.selector &&
+-            Math.hypot(e.clientX - state.lastTap.x, e.clientY - state.lastTap.y) < 28 &&
+-            !READ_ONLY;
+-          state.lastTap = { time: again ? 0 : now, x: e.clientX, y: e.clientY, cardId: hit.selector };
+-          selectEl(hit);
+-          if (again && hit.editableText) editTextInPlace();
++          tapElement(hit, e.clientX, e.clientY, e.timeStamp);
++        } else if (g.onActiveArtboard && !state.edit.inspect) {
++          state.edit.early.push({ at: screenToWorld(e.clientX, e.clientY), x: e.clientX, y: e.clientY, time: e.timeStamp });
+         } else if (!g.onActiveArtboard) {
+           // Clicking outside active artboard clears element selection (or exits if already none)
+           if (state.edit.selectedEl) {
+@@ -4198,6 +4202,16 @@
+     }
+   }
+ 
++  // Chooses an element. The second time within 340 ms its text is edited.
++  function tapElement(hit, x, y, now) {
++    const prev = state.lastTap;
++    const again =
++      now - prev.time < 340 && prev.cardId === hit.selector && Math.hypot(x - prev.x, y - prev.y) < 28 && !READ_ONLY;
++    state.lastTap = { time: again ? 0 : now, x, y, cardId: hit.selector };
++    selectEl(hit);
++    if (again && hit.editableText) editTextInPlace();
++  }
++
+   function onViewportWheel(e) {
+     e.preventDefault();
+     cancelCameraAnim();
+@@ -5165,7 +5179,7 @@
+     state.gesture = null;
+     state.activePointers.clear();
+     if (state.edit.cardId) {
+-      const hit = hitTestActiveArtboard(e.clientX, e.clientY);
++      const hit = hitTestActiveArtboard(screenToWorld(e.clientX, e.clientY));
+       if (hit) {
+         // A box that is already chosen stays chosen, or its menu could never be reached.
+         const sel = state.edit.selectedEl;

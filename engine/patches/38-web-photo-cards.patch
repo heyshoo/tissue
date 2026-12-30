@@ -1,0 +1,361 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index 3f869d9..557fc3d 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -641,7 +641,8 @@ textarea {
+ }
+ 
+ /* No description over the preview meanwhile. */
+-.artboard-img:not([src]) {
++.artboard-img:not([src]),
++.card-image-el:not([src]) {
+   visibility: hidden;
+ }
+ 
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 923e961..7003238 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -124,6 +124,10 @@
+     picturesZoom: 0,
+     picturesFull: false, // more than this screen gets
+     picturesHad: new Set(), // addresses that have been loaded
++    photos: new Map(), // the address of an image card's file -> { longest: its longer side, 0 when there may be no copies, copies: side -> address }, see PHOTO_SIDES
++    photosMade: Promise.resolve(), // when no copy is being made
++    photoSizes: new Map(), // address -> bytes of the file, once the server said it
++    photosHeld: new Set(), // loadPhoto's jobs, also stopped ones that still have their file
+     picturesKept: new Map(), // address -> an <img> that was let go, the longest ago first; see PICTURES_KEPT
+     tiles: new Map(), // address -> a sharp part of an artboard, there or on its way; the one needed longest ago first
+     tileWants: [], // best first
+@@ -1584,7 +1588,7 @@
+   }
+ 
+   // =========================================================================
+-  // Pictures of artboards
++  // Pictures of artboards and image cards
+   // =========================================================================
+   // One list of what the screen needs now, best first, and a few requests at a time. A picture that is
+   // shown stays until a better or a newer one is ready to be painted.
+@@ -1603,6 +1607,25 @@
+   // memory is short. Safari would keep it unpacked.
+   const PICTURES_KEPT = "userAgentData" in navigator ? 300 : 0; // on a large screen; their files are 0.2 MB each
+ 
++  // The file of an image card, a photo of 12 million pixels say, takes 48 MB unpacked. However small it is seen, Safari keeps a quarter of that for
++  // each one on the screen. So there the page makes copies of it, this many pixels on the longer side, each when it is needed first, and shows the
++  // smallest that is sharp. Chrome unpacks a file only as large as it is seen, and drops that when it needs room: copies would take more than they save.
++  const COPIES_PHOTOS = !("userAgentData" in navigator);
++  const PHOTO_SIDES = [256, 512, 1024, 2048, Infinity]; // the last is the file itself
++  const PHOTOS_AT_ONCE = 32; // beside PICTURES_AT_ONCE: designs do not wait for them
++  const PHOTO_BYTES = 48 * 1024 * 1024; // of files that wait for their copies, or are on their way to that
++
++  // The <img> of an artboard or of an image card.
++  function shownPicture(card) {
++    const node = state.cardDom.get(card.id);
++    return node ? node.querySelector(".artboard-img, .card-image-el") : null;
++  }
++
++  // What the picture of a card is made from: while that is the same, only its size can be wrong. "" for none.
++  function pictureKey(card) {
++    return card.kind === "image" ? resolveImageUrl(card, state.project) : artboardRenderUrl(card, "");
++  }
++
+   function onScreen(card) {
+     const { x, y, z } = state.camera;
+     const left = x + card.x * z;
+@@ -1612,7 +1635,8 @@
+ 
+   // Pixels for each CSS pixel of the design, so that it is sharp where it is seen now.
+   function neededScale(card) {
+-    const { left, right } = onScreen(card);
++    const { left, top, right, bottom } = onScreen(card);
++    if (card.kind === "image") return (Math.max(right - left, bottom - top) * (window.devicePixelRatio || 1)) / PICTURE_STRETCH; // of PHOTO_SIDES
+     const designWidth = Array.isArray(card.viewport) && card.viewport[0] > 0 ? card.viewport[0] : card.w || 1;
+     return ((right - left) * (window.devicePixelRatio || 1)) / designWidth / PICTURE_STRETCH;
+   }
+@@ -1634,22 +1658,24 @@
+ 
+   // What of this card should be loaded now, or null. For more than the last scale there are tiles.
+   function wantedPicture(card, screen) {
+-    const node = state.cardDom.get(card.id);
+-    const img = node && node.querySelector(".artboard-img");
+-    if (!img) return null;
++    const photo = card.kind === "image";
++    const img = shownPicture(card);
++    const key = img && pictureKey(card);
++    if (!key) return null;
+     const { left, top, right, bottom } = onScreen(card);
+     const [outX, outY] = besideScreen({ left, top, right, bottom }, screen);
+     if (outX > screen.width || outY > screen.height) return null; // more than one screen away
+     const visible = outX < 0 && outY < 0;
+     const close = outX < screen.width / 2 && outY < screen.height / 2;
+-    const key = artboardRenderUrl(card, "");
+     const fresh = img.dataset.key === key;
+     const need = neededScale(card);
+     // Sharp before it comes into view. Farther away the smallest will do.
+-    const scale = close ? PICTURE_SCALES.find((s) => s >= need) || 2 : PICTURE_SCALES[0];
++    const scales = photo ? PHOTO_SIDES : PICTURE_SCALES;
++    let scale = close ? scales.find((s) => s >= need) || 2 : scales[0];
++    if (photo && !mayCopy(state.photos.get(key), scale)) scale = Infinity;
+     const have = Number(img.dataset.scale);
+     if (fresh && (have === scale || (have > scale && !state.picturesFull))) return null;
+-    const url = artboardRenderUrl(card, scale);
++    const url = photo ? key : artboardRenderUrl(card, scale);
+     // One that just failed is not asked for again on every repaint.
+     if (img.dataset.failedUrl === url && Date.now() - Number(img.dataset.failedAt || 0) < RENDER_RETRY_MS) return null;
+     return {
+@@ -1657,6 +1683,7 @@
+       key,
+       scale,
+       url,
++      photo,
+       beside: visible ? 0 : 1,
+       soft: fresh ? 1 : 0, // nothing there, or an outdated one, before one that is only too small
+       far: Math.hypot((left + right - screen.width) / 2, (top + bottom - screen.height) / 2),
+@@ -1668,7 +1695,7 @@
+     freePictures(screen);
+     const wants = [];
+     for (const card of state.cards) {
+-      const want = card.kind === "artboard" ? wantedPicture(card, screen) : null;
++      const want = wantedPicture(card, screen);
+       if (want) wants.push(want);
+     }
+     wants.sort((a, b) => a.beside - b.beside || a.soft - b.soft || a.far - b.far);
+@@ -1676,10 +1703,18 @@
+     const byId = new Map(wants.map((want) => [want.id, want]));
+     for (const [id, job] of state.pictureJobs) {
+       const want = byId.get(id);
+-      if (want && want.key === job.key && job.scale <= want.scale) continue;
++      if (want && want.key === job.key && (job.stop || job.scale <= want.scale)) continue; // of a photo each size needs the file
+       state.pictureJobs.delete(id);
++      if (job.stop) job.stop.abort();
+       if (!job.had) job.next.src = ""; // ends the request
+     }
++    const photos = new Set(state.cards.filter((card) => card.kind === "image").map(pictureKey));
++    for (const [key, photo] of state.photos) {
++      if (photos.has(key)) continue;
++      for (const at of photo.copies.values()) URL.revokeObjectURL(at);
++      state.photos.delete(key);
++      state.photoSizes.delete(key);
++    }
+     state.pictureWants = wants;
+     startPictures();
+     refreshTiles(screen);
+@@ -1693,28 +1728,35 @@
+     let large = 0;
+     const away = [];
+     for (const card of state.cards) {
+-      const node = card.kind === "artboard" ? state.cardDom.get(card.id) : null;
+-      const img = node && node.querySelector(".artboard-img");
++      const img = shownPicture(card);
+       if (!img || !img.naturalWidth) continue;
++      const photo = card.kind === "image";
++      if (photo && !COPIES_PHOTOS) continue; // Chrome does it by itself
+       const size = img.naturalWidth * img.naturalHeight * 4;
+-      const small = Number(img.dataset.scale) === PICTURE_SCALES[0];
++      const small = photo ? size <= PHOTO_SIDES[0] ** 2 * 4 : Number(img.dataset.scale) === PICTURE_SCALES[0];
+       const [outX, outY] = besideScreen(onScreen(card), screen);
+       bytes += size;
+       if (!small) large += size;
++      if (photo && small) continue; // it has no preview under it, and would come into view empty
+       // Nearer than one screen it would be asked for again.
+-      if (outX > screen.width || outY > screen.height) away.push({ card, node, img, size, small, far: Math.max(outX / screen.width, outY / screen.height) });
++      if (outX > screen.width || outY > screen.height) away.push({ card, photo, img, size, small, far: Math.max(outX / screen.width, outY / screen.height) });
+     }
+     away.sort((a, b) => a.small - b.small || b.far - a.far);
+-    for (const { card, node, img, size, small } of away) {
++    for (const { card, photo, img, size, small } of away) {
+       if (bytes <= PICTURE_BYTES && (small || large <= most)) continue;
+       bytes -= size;
+       if (!small) large -= size;
+       const none = new Image();
+-      none.className = "artboard-img";
++      none.className = img.className;
+       none.alt = img.alt;
+       none.draggable = false;
++      const smallest = photo && state.photos.get(pictureKey(card))?.copies.get(PHOTO_SIDES[0]);
++      if (smallest) {
++        none.src = smallest;
++        Object.assign(none.dataset, { key: pictureKey(card), scale: PHOTO_SIDES[0] });
++      }
+       letGo(img, none, true);
+-      updateArtboardImage(none, node.querySelector(".artboard-frame"), card, false);
++      if (!photo) updateArtboardImage(none, none.closest(".artboard-frame"), card, false);
+     }
+     state.picturesFull = large > most || bytes > PICTURE_BYTES;
+   }
+@@ -1736,15 +1778,28 @@
+   function startPictures() {
+     if (Date.now() < state.picturesHeldUntil) return;
+     const jobs = state.pictureJobs;
+-    let large = [...jobs.values()].filter((job) => job.scale >= 1).length;
++    const designs = [...jobs.values()].filter((job) => !job.stop);
++    let some = designs.length;
++    let large = designs.filter((job) => job.scale >= 1).length;
+     for (const want of state.pictureWants) {
+-      if (jobs.size >= PICTURES_AT_ONCE) return;
+-      if (jobs.has(want.id) || (want.scale >= 1 && large >= LARGE_AT_ONCE)) continue;
+-      if (want.scale >= 1) large += 1;
+-      loadPicture(want);
++      if (jobs.has(want.id)) continue;
++      if (want.photo) {
++        if (jobs.size - some < PHOTOS_AT_ONCE && hasRoom(want)) loadPhoto(want);
++      } else if (some < PICTURES_AT_ONCE && (want.scale < 1 || large < LARGE_AT_ONCE)) {
++        some += 1;
++        if (want.scale >= 1) large += 1;
++        loadPicture(want);
++      }
+     }
+   }
+ 
++  // Whether the file of a photo may be held too. How large it is the server says when it comes: until then it counts nothing.
++  function hasRoom({ key, scale }) {
++    if (!COPIES_PHOTOS || state.photos.get(key)?.copies.has(scale)) return true;
++    const held = [...state.photosHeld].reduce((sum, job) => sum + job.bytes, 0);
++    return !held || held + (state.photoSizes.get(key) || 1) <= PHOTO_BYTES;
++  }
++
+   // The name of a stored picture, which the server says with the board: it is had without asking the board.
+   function storedPicture(card, scale) {
+     const ready = state.ready.get(card.id);
+@@ -1807,6 +1862,126 @@
+     askPictures();
+   }
+ 
++  // Whether there may be such a copy of a file. As long as nothing is known of it there may.
++  function mayCopy(photo, side) {
++    return COPIES_PHOTOS && side < Infinity && (!photo || side * PICTURE_STRETCH < photo.longest);
++  }
++
++  function loadPhoto(want) {
++    const job = { key: want.key, scale: want.scale, next: new Image(), stop: new AbortController(), bytes: 0 };
++    state.pictureJobs.set(want.id, job);
++    state.photosHeld.add(job);
++    showPhoto(want, job).finally(() => {
++      state.photosHeld.delete(job);
++      askPictures();
++    });
++  }
++
++  // The file of an image card, or a copy of it.
++  async function showPhoto({ id, key, scale }, job) {
++    const { next } = job;
++    const stopped = () => state.pictureJobs.get(id) !== job;
++    const seen = () => COPIES_PHOTOS && isSeen(getCard(id)); // `decode` has Chrome unpack all of it
++    const had = state.photos.get(key);
++    let copy = had && had.copies.get(scale);
++    let at = copy || key;
++    let res = null;
++    next.fetchPriority = "low"; // designs first: they are small
++    if (COPIES_PHOTOS && !copy) {
++      job.bytes = state.photoSizes.get(key) || 0;
++      // One that was let go is still in the browser's cache. That of another server only an <img> may have.
++      res = await fetch(key, { credentials: "same-origin", cache: state.picturesHad.has(key) ? "force-cache" : "default", priority: "low", signal: job.stop.signal }).catch(() => null);
++      if (stopped()) return;
++      if (res && res.ok) {
++        const bytes = Number(res.headers.get("content-length")) || PHOTO_BYTES / 4;
++        state.photoSizes.set(key, bytes);
++        if (!job.bytes && !hasRoom({ key, scale })) {
++          state.pictureJobs.delete(id); // it is asked for again when there is room
++          job.stop.abort();
++          return;
++        }
++        job.bytes = bytes;
++      }
++      const file = res && res.ok ? await res.blob().catch(() => null) : null;
++      if (stopped()) return;
++      if (holdPictures(res)) at = "";
++      // The smallest too: it is what stays when a larger one is let go.
++      const sides = [scale, PHOTO_SIDES[0]].filter((side) => mayCopy(had, side) && !(had && had.copies.has(side)));
++      if (file && sides.length) {
++        // One at a time: each may take 48 MB until its copies are there.
++        state.photosMade = state.photosMade.then(() => (stopped() ? null : copyPhoto(key, file, sides))).catch(() => {});
++        await state.photosMade;
++        copy = state.photos.get(key)?.copies.get(scale);
++      }
++      if (stopped()) return;
++      at = copy || (file ? URL.createObjectURL(file) : res ? "" : key);
++    }
++    const ready = Boolean(at) && (await loadImage(next, at, seen));
++    if (!ready && !res && !stopped() && Date.now() >= state.picturesHeldUntil) holdPictures(await fetch(key).catch(() => null)); // an <img> does not say why
++    if (ready) state.picturesHad.add(key);
++    if (at && at !== copy && at !== key) URL.revokeObjectURL(at);
++    if (stopped()) return;
++    state.pictureJobs.delete(id);
++    // Safari's copies end with its network process, which it may end when memory is short. The next one is made from the file.
++    if (!ready && copy) state.photos.get(key)?.copies.delete(scale);
++    const card = getCard(id);
++    const old = card && shownPicture(card);
++    if (!old || pictureKey(card) !== key) {
++      // Gone, or it has another file by now.
++    } else if (!ready && copy && !res) {
++      // One from before: at once.
++    } else if (ready) {
++      next.className = old.className;
++      next.alt = old.alt;
++      next.draggable = false;
++      Object.assign(next.dataset, { key, scale: copy ? scale : Infinity });
++      letGo(old, next);
++    } else if (Date.now() >= state.picturesHeldUntil) {
++      Object.assign(old.dataset, { failedUrl: key, failedAt: Date.now() });
++      if (!old.hasAttribute("src")) old.src = key; // the browser shows that it is broken
++    }
++  }
++
++  async function copyPhoto(key, file, sides) {
++    let photo = state.photos.get(key);
++    if (!photo) {
++      const start = await file.slice(0, 4096).text(); // throws when the file ended with Safari's network process: then nothing is known of it
++      // The first bytes say what it is, and not its name: a JPEG begins with three that are no text. All others may be transparent.
++      photo = { longest: 0, copies: new Map(), type: /^\ufffd{3}/.test(start) ? "image/jpeg" : "image/webp" };
++      state.photos.set(key, photo);
++      // What moves would stand still, and an SVG is sharp at any size.
++      if (/svg/.test(file.type) || /^GIF8|ANIM|acTL|avis/.test(start)) return;
++    }
++    const whole = await createImageBitmap(file); // unlike an <img> it can be closed, and is gone then
++    photo.longest = Math.max(whole.width, whole.height);
++    for (const side of new Set(sides)) {
++      if (!mayCopy(photo, side)) continue;
++      const canvas = document.createElement("canvas");
++      canvas.width = Math.max(1, Math.round((whole.width * side) / photo.longest));
++      canvas.height = Math.max(1, Math.round((whole.height * side) / photo.longest));
++      const context = contextOf(canvas);
++      context.imageSmoothingQuality = "high";
++      context.drawImage(whole, 0, 0, canvas.width, canvas.height);
++      if (side === PHOTO_SIDES[0]) {
++        photo.copies.set(side, canvas.toDataURL(photo.type, 0.9)); // some 10 KB that the page has itself: it must be there whatever else ends
++      } else {
++        const copy = await new Promise((done) => canvas.toBlob(done, photo.type, 0.9));
++        if (copy) photo.copies.set(side, URL.createObjectURL(copy));
++      }
++      canvas.width = 0; // Safari keeps a canvas for a while
++    }
++    whole.close(); // before `toBlob` that would take Safari 0.4 s longer
++  }
++
++  // Photos of phones have more colours than sRGB. A browser that does not know the word throws.
++  function contextOf(canvas) {
++    try {
++      return canvas.getContext("2d", { colorSpace: "display-p3" });
++    } catch (_) {
++      return canvas.getContext("2d");
++    }
++  }
++
+   // After "too many requests" nothing is asked for until that is allowed again. Whether `res` says so.
+   function holdPictures(res) {
+     if (!res || res.status !== 429) return false;
+@@ -2372,12 +2547,8 @@
+       const label = cardLabel(card);
+       titleEl.textContent = label;
+       titleEl.title = label;
+-      const url = resolveImageUrl(card, state.project);
+-      if (url && img.dataset.src !== url) {
+-        img.dataset.src = url;
+-        img.src = url;
+-        img.alt = label;
+-      }
++      img.alt = label;
++      askPictures();
+     } else if (card.kind === "shape") {
+       renderShapeCard(el, card);
+     } else if (card.kind === "ink") {

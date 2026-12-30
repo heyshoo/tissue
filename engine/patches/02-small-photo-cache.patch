@@ -1,0 +1,13 @@
+--- a/pkg/shot/album.blood
++++ b/pkg/shot/album.blood
+@@ -2,8 +2,8 @@
+ /// not drawn for some seconds goes. While a picture is drawn its photos are lent to whoever draws it.
+ namespace shot
+ 
+-/// Bytes that are kept.
+-const ALBUM_ROOM: u64 = 256 << 20
++/// Bytes that are kept. A Worker has 128 MB for everything.
++const ALBUM_ROOM: u64 = 16 << 20
+ /// Nanoseconds after which a photo nobody draws is let go.
+ const ALBUM_REST: u64 = 5_000_000_000
+ /// Pixels from which on a JPEG is unpacked at a part of its size when no more is needed. Below it unpacking

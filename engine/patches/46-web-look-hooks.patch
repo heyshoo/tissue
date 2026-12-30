@@ -1,0 +1,222 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 67a8065..169d044 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -63,6 +63,39 @@
+   ]);
+   // The page behind a link that only shows the board: nothing on it changes anything.
+   const READ_ONLY = window.location.pathname === "/s";
++  // The new look: files of worker/look/, which the build puts at the end of this one. Each gets a function of its own, which runs once, before
++  // the board loads, and may replace functions of this page. Without `?look=new` none of them runs.
++  const NEW_LOOK = new URLSearchParams(window.location.search).get("look") === "new";
++  const LOOKS = [];
++  if (NEW_LOOK) document.documentElement.setAttribute("data-look", "new");
++  // They are told what changed, once for all changes of one turn. A mistake in one must never stop a save or a load.
++  const listeners = [];
++  let told = null;
++  function onNews(run) {
++    listeners.push(run);
++  }
++  function news(what) {
++    if (!listeners.length) return;
++    if (told) {
++      told.add(what);
++      return;
++    }
++    told = new Set([what]);
++    queueMicrotask(() => {
++      const all = told;
++      told = null;
++      for (const run of listeners) guarded(() => run(all));
++    });
++  }
++  function guarded(run) {
++    try {
++      return run();
++    } catch (err) {
++      console.error("The new look:", err);
++    }
++  }
++  // What the bars cover, for everything that brings something into view.
++  const MARGINS = { top: 92, bottom: 88, side: 72 };
+   const SAVE_RETRY_MS = 15000;
+   const RENDER_RETRY_MS = 5000;
+   const MIN_ZOOM = 0.08;
+@@ -538,6 +571,7 @@
+     }
+     dom.iconSun.classList.toggle("is-hidden", state.theme !== "dark");
+     dom.iconMoon.classList.toggle("is-hidden", state.theme === "dark");
++    news("theme");
+     // Re-render ink/shape cards whose default Ink swatch flips with theme
+     if (state.cards.some((c) => c.kind === "shape" || c.kind === "ink")) {
+       renderBoard();
+@@ -582,6 +616,7 @@
+   // The pill says "live" only when the event stream is up AND nothing is waiting to be saved:
+   // a healthy connection must not hide a save that failed.
+   function renderConnStatus() {
++    news("health");
+     const status = state.sseStatus;
+     if (!isNews(dom.connStatus, [status, Boolean(state.loadError), state.unsaved.size > 0 || Boolean(state.saveError)])) return;
+     dom.connStatus.classList.remove("is-reconnecting", "is-offline", "is-unsaved");
+@@ -1014,6 +1049,7 @@
+     }
+ 
+     dom.btnSignout.classList.toggle("is-hidden", !state.auth.authRequired);
++    news("auth");
+ 
+     if (state.auth.authRequired && !state.auth.authenticated) {
+       showAuthScreen();
+@@ -1096,6 +1132,7 @@
+   }
+ 
+   function renderProjectSelect() {
++    news("projects");
+     dom.projectSelect.textContent = "";
+     const list = state.projects.length
+       ? state.projects
+@@ -1435,6 +1472,7 @@
+     showCursorNames();
+ 
+     askPicturesAfterMove();
++    news("camera");
+   }
+ 
+   // Labels, handles and cursors keep their size on the screen. Each is told the scale by itself, when it changes and, of the titles, only those on
+@@ -1530,7 +1568,7 @@
+     animateCameraTo({ x: cx - wx, y: cy - wy, z: 1.0 }, 200);
+   }
+ 
+-  function computeFitCamera(cards, padTop = 92, padBottom = 88, padSide = 72) {
++  function computeFitCamera(cards, padTop = MARGINS.top, padBottom = MARGINS.bottom, padSide = MARGINS.side) {
+     const rect = dom.viewport.getBoundingClientRect();
+     const vw = Math.max(200, rect.width);
+     const vh = Math.max(200, rect.height);
+@@ -2513,6 +2551,7 @@
+     renderEdges();
+     renderEditOverlay();
+     scaleLabels();
++    news("board");
+   }
+ 
+   function createCardElement(card) {
+@@ -2829,6 +2868,7 @@
+       el.classList.toggle("is-active-edit", editId === card.id);
+       el.classList.toggle("is-dimmed", Boolean(editId && editId !== card.id));
+     }
++    news("selection");
+   }
+ 
+   function updateCardsPresenceChrome() {
+@@ -3024,6 +3064,7 @@
+   }
+ 
+   function renderPresence() {
++    news("agents");
+     // 1. Top-right overlapping avatar stack + N live pill
+     const agents = otherAgents();
+     const count = agents.length;
+@@ -3199,6 +3240,7 @@
+   }
+ 
+   function showFollowed() {
++    news("agents");
+     for (const btn of dom.agentAvatars.children) {
+       const is = Boolean(following && following.name === btn.dataset.agent);
+       btn.classList.toggle("is-followed", is);
+@@ -3330,6 +3372,7 @@
+ 
+   function exitArtboardEdit(opts = {}) {
+     if (!state.edit.cardId) return;
++    news("edit");
+     closeInlineText(true);
+     flushNudge();
+     state.edit = {
+@@ -3524,6 +3567,7 @@
+   }
+ 
+   function renderInspector() {
++    news("edit");
+     const cardId = state.edit.cardId;
+     if (!cardId) {
+       dom.inspector.classList.add("is-hidden");
+@@ -3704,6 +3748,7 @@
+         if (state.editUndo.length > 50) state.editUndo.shift();
+       }
+       if (out.changed !== false) state.editRedo = [];
++      news("undo");
+       if (out.warning) {
+         showToast(out.warning, { color: "var(--warn)" });
+       } else if (successToast) {
+@@ -4571,6 +4616,7 @@
+       btn.classList.toggle("is-active", btn.dataset.tool === tool);
+     }
+     updateViewportCursor();
++    news("tool");
+   }
+ 
+   function updateViewportCursor() {
+@@ -4624,6 +4670,7 @@
+       }
+ 
+       if (deletedCards.length > 0) {
++        news("undo");
+         state.deleteUndoStack.push({ cards: deletedCards, edges: deletedEdges });
+         if (state.deleteUndoStack.length > 20) {
+           state.deleteUndoStack.shift();
+@@ -4701,6 +4748,7 @@
+     } catch (err) {
+       if (state.project === project) {
+         state.deleteUndoStack.push(entry);
++        news("undo");
+       }
+       showToast(err.message || "Undo failed", { color: "var(--danger)" });
+     }
+@@ -5367,6 +5415,7 @@
+         source.content.slice(0, place) + lead + old + tail + source.content.slice(place + found.length);
+       const out = await apiPost("file.write", { path: card.htmlPath, content }, project);
+       from.splice(at, 1);
++      news("undo");
+       to.push({ cardId, change: { at: place + lead.length, lead: entry.change.lead, old: now, now: old, tail: entry.change.tail } });
+       if (state.project !== project) return;
+       showRevision(cardId, out.revision);
+@@ -5382,6 +5431,7 @@
+ 
+   // Undo on the board: the last removal, move or added files, whichever came last.
+   async function undoOnBoard() {
++    news("undo");
+     const entry = state.deleteUndoStack[state.deleteUndoStack.length - 1];
+     if (!entry) return;
+     if (entry.moved) {
+@@ -5403,6 +5453,7 @@
+         showToast(ids.length === 1 ? "Removed it again (file kept)" : `Removed ${ids.length} cards again (files kept)`);
+       } catch (err) {
+         state.deleteUndoStack.push(entry);
++        news("undo");
+         showToast(err.message || "Undo failed", { color: "var(--danger)" });
+       }
+       return;
+@@ -5411,6 +5462,7 @@
+   }
+ 
+   function pushBoardUndo(entry) {
++    news("undo");
+     state.deleteUndoStack.push(entry);
+     if (state.deleteUndoStack.length > 20) state.deleteUndoStack.shift();
+   }
+@@ -6443,6 +6495,8 @@
+     });
+   }
+ 
++  /* worker/look */
++
+   function init() {
+     try {
+       const savedTheme = localStorage.getItem(STORAGE_THEME);
+@@ -6460,6 +6514,7 @@
+     applyTheme(state.theme);
+     applyCamera();
+     bindEvents();
++    if (NEW_LOOK) for (const run of LOOKS) guarded(run);
+     checkAuthAndBoot();
+   }
+ 

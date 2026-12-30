@@ -1,0 +1,2318 @@
+{
+ "from": "napkin mcp 0.4.0: `initialize` and `tools/list`, as they are. src/mcp.ts changes what is different over the web.",
+ "instructions": "napkin-canvas is a native infinite canvas for any visual HTML/CSS/SVG/image artifact (UI screens, slides, landing pages, posters, diagrams, brand sheets, print/PDFs) that one person and several local agents (Claude Code, Codex, OpenCode, Cursor or any other MCP client) work on at the same time. These tools drive the canvas server already running at http://127.0.0.1:9. The person may have several boards open as tabs of one window: you work on the board that was in front at your first call and stay on it, whatever they look at. Go to another only when asked to: boards_list shows the open ones, board_use changes yours. If yours is closed, calls say so and what to do. Every tool takes project (default default; sticky once you pass it) and agent: your display name, unique among the agents on this board (e.g. Fable, Codex-2). Pass agent on every call: it labels your live cursor, your badge on what you touch and your claims, and it is how the person tags you (@Name).\n\nOPEN & FILE-FIRST. Files on disk are the source of truth, and napkin-canvas is an additive live canvas, not a walled garden: feel free to use any of your own tools alongside it (file editors, shell, Python/Node, image generators, web search, browsers, SVG tools, etc.). Create and edit plain .html, .css, .svg or image files directly—the canvas watches them and repaints artboards right after each save, with no MCP call. Use MCP to place or scaffold artboards (artboard_open, artboard_create, artboard_duplicate, or show for a sheet of several), inspect structure (artboard_tree for a compact hierarchy; artboard_inspect for selectors, boxes, computed styles and file:line), see rendered PNGs (artboard_shot), make surgical byte-span edits (artboard_patch), manage fonts (fonts_list, font_install to cache Google Fonts locally with Latin & Cyrillic subsets), export vector PDFs (export_pdf, with compression: original | lossless | share), and coordinate. When napkin-canvas is hosted remotely (NAPKIN_URL + NAPKIN_TOKEN), file_read, file_write (UTF-8 or base64 for images, fonts and SVGs), artboard_create and artboard_patch let you read and write project files directly without SSH, and projects_list / project_create manage several projects of a board. Optional starter recipes live in recipes/.\n\nRENDERER & CRAFT. Artboards render natively (an HTML/CSS engine of its own) at a fixed viewport (slide 1920x1080 by default; any preset or [w, h] works). No JavaScript or WebGL runs and remote URLs are blocked at render time—reference local CSS, images, SVGs and cached fonts by relative path (shared .css files reload every artboard that uses them). Modern CSS & SVG work natively: flex, grid with subgrid, columns, sticky, anchor positioning, container queries, :has(), custom properties, oklch and color-mix, linear/radial/conic gradients, backdrop-filter (glassmorphism), background-clip: text, mix-blend-mode, CSS filter (blur, drop-shadow, hue-rotate, contrast, saturate), clip-path, mask-image, text-shadow, 2D and 3D transforms, @font-face, and SVG with CSS on it, feGaussianBlur and feTurbulence grain. An iframe shows srcdoc and .html, .svg and image files of the board folder. Formulas: MathML, or KaTeX's output with its CSS. Animations show the state they end in. Aim for deliberate typography, clear hierarchy and contrast, generous breathing room, and shared CSS tokens across multi-artboard sets (note: blurred/filtered layers rasterize selectively in PDF export while text and paths stay vector). After visual changes, call artboard_shot and check the PNG plus overflows and netFailures (surfaced in both artboard_shot and artboard_inspect) before finishing. Cards carry short codes (1A, 1B, 2A) that the person uses in chat (\"make 1B darker\"); board_get resolves codes, areas (named spaces such as Intro) and arrows.\n\nWORKING TOGETHER. 1) agent_join once with a note on what you will do; agents_list shows who else is here and what they hold. 2) selection_get shows what the person has selected right now (card, artboard, element with file:line): \"this\", \"here\" and \"that heading\" usually mean the selection. 3) agent_claim the artboard, card or area before you edit it; if another agent holds it, pick other work or agent_broadcast to coordinate. Claims are advisory leases that expire; agent_release as soon as you finish. 4) agent_broadcast one-line status updates (\"1A hero done, taking 1B\"); others see them in events_wait. 5) Never edit a file another agent has claimed; if artboard_patch reports a changed revision, re-inspect before retrying.\n\nTAGS. The person writes @agent (any agent; the first to pick it up holds it, never two) or @YourName in notes, often pinned to an exact artboard element. The board cannot wake you: board_get and mentions list open tags whenever you start or finish a piece of work. Answer each with mention_reply, or mention_done when the change itself is the answer, and tell the person in chat too. When idle, call mention_wait: it returns as soon as you are tagged, or timedOut:true, and then you simply call it again. To follow everything live (file reloads, selection changes, presence, claims, broadcasts) use events_wait with since set to next from the previous result.",
+ "tools": [
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List the open boards"
+   },
+   "description": "List the boards open in the window, each a tab: id, name, folder, project, the agents on it, inFront (the person looks at it) and yours (your calls go to it). You stay on your board whatever is in front. Works also when your own board was closed.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "boards_list",
+   "title": "List the open boards"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Go to another open board"
+   },
+   "description": "Work on another open board from now on: every later call of this session goes there. Call it when the person asks you to work on another board, or when yours was closed. Card codes, claims and events belong to a board: you leave the old one and give up what you claimed there. Returns the board.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "board": {
+      "description": "The board's id from boards_list, its name or folder, or the address copied from its tab.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "board"
+    ],
+    "type": "object"
+   },
+   "name": "board_use",
+   "title": "Go to another open board"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Read the board"
+   },
+   "description": "Read the board: every card (id, code such as 1A, kind, title, x/y/w/h, and htmlPath, viewport and order for artboards), edges (arrows, each with its own edge id), areas (spaces the person marked out and named, each with its box and the ids of the cards in it) and your open mentions. The person names cards by the code on their face (\"make 1B darker\") and areas by name (\"in Intro\"): find them here.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "board_get",
+   "title": "Read the board"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Add a card"
+   },
+   "description": "Add one card. kind artboard puts an existing .html file on the board as a live, source-backed artboard (htmlPath; viewport; order = its place in the deck); artboard_open does the same with less ceremony. image shows a png/jpg/webp/svg (image: path or URL). note and idea hold text; write @agent or @Name in them to tag an agent. shape is a whiteboard figure in the x/y/w/h box (figure, color, fill:true for a tinted backdrop behind cards; a line or arrow runs between box corners given as points [0|1,0|1,0|1,0|1], default [0,0,1,1]). ink is a freehand stroke (points [x0,y0,x1,y1,...] relative to x/y, ink pen or marker). area is a named space (title) that grows to hold what is placed in it. Omit x/y to auto-place in free space; in:\"Intro\" (area name or id) places it inside that area; after:\"1B\" places it in the column right of that card with an arrow from it. Returns the card with its id and code.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "Card id or code: place to its right with an arrow from it.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "color": {
+      "description": "ink/shape color.",
+      "enum": [
+       "ink",
+       "red",
+       "blue",
+       "green",
+       "yellow"
+      ],
+      "type": "string"
+     },
+     "figure": {
+      "description": "shape: figure.",
+      "enum": [
+       "rect",
+       "ellipse",
+       "triangle",
+       "diamond",
+       "star",
+       "line",
+       "arrow"
+      ],
+      "type": "string"
+     },
+     "fill": {
+      "description": "shape: tinted fill, as a backdrop behind cards.",
+      "type": "boolean"
+     },
+     "h": {
+      "description": "Height in world px.",
+      "exclusiveMinimum": 0,
+      "type": "number"
+     },
+     "htmlPath": {
+      "description": "artboard: .html file, absolute or relative to the project folder.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "image": {
+      "description": "image: file path (absolute or project-relative). An http(s) URL shows in the Web UI only, not in the Mac app: save the image first.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "in": {
+      "description": "Area name or id to place the card inside.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "ink": {
+      "description": "ink: stroke style.",
+      "enum": [
+       "pen",
+       "marker"
+      ],
+      "type": "string"
+     },
+     "kind": {
+      "description": "Card kind.",
+      "enum": [
+       "artboard",
+       "image",
+       "note",
+       "idea",
+       "shape",
+       "ink",
+       "text",
+       "area"
+      ],
+      "type": "string"
+     },
+     "order": {
+      "description": "artboard: 1-based position in the deck (PDF and presentation order).",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "points": {
+      "description": "ink: [x0,y0,x1,y1,...] relative to x/y. shape line/arrow: box corners [0|1,0|1,0|1,0|1].",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 40000,
+      "minItems": 2,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "text": {
+      "description": "Note or idea text. @agent or @Name tags an agent.",
+      "type": "string"
+     },
+     "title": {
+      "description": "Title shown on the card header; the name of an area.",
+      "type": "string"
+     },
+     "viewport": {
+      "anyOf": [
+       {
+        "enum": [
+         "slide",
+         "hd",
+         "desktop",
+         "tablet",
+         "phone",
+         "a4",
+         "square"
+        ],
+        "type": "string"
+       },
+       {
+        "items": {
+         "maximum": 8000,
+         "minimum": 160,
+         "type": "integer"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+       }
+      ],
+      "description": "Design viewport: a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w, h] in CSS px. Default slide."
+     },
+     "w": {
+      "description": "Width in world px.",
+      "exclusiveMinimum": 0,
+      "type": "number"
+     },
+     "x": {
+      "description": "World x of the top-left corner. Omit to auto-place.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y of the top-left corner. Omit to auto-place.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "type": "object"
+   },
+   "name": "card_add",
+   "title": "Add a card"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Update a card"
+   },
+   "description": "Patch a card by id or code; only the fields you pass change. Move or resize it (x, y, w, h), retitle it, rewrite a note, point an artboard at another htmlPath, change its viewport (the page re-lays out at the new size) or its order in the deck, recolor a shape. To change what an artboard shows, edit its .html/.css on disk instead: it repaints live.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "color": {
+      "description": "ink/shape color.",
+      "enum": [
+       "ink",
+       "red",
+       "blue",
+       "green",
+       "yellow"
+      ],
+      "type": "string"
+     },
+     "fill": {
+      "description": "shape: tinted fill.",
+      "type": "boolean"
+     },
+     "h": {
+      "description": "Height in world px.",
+      "exclusiveMinimum": 0,
+      "type": "number"
+     },
+     "htmlPath": {
+      "description": "artboard: .html file, absolute or relative to the project folder.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "id": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "image": {
+      "description": "image: file path. An http(s) URL shows in the Web UI only, not in the Mac app.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "order": {
+      "description": "artboard: 1-based position in the deck.",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "points": {
+      "description": "ink/shape points, as in card_add.",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 40000,
+      "minItems": 2,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "text": {
+      "description": "Note or idea text.",
+      "type": "string"
+     },
+     "title": {
+      "description": "Card title or area name.",
+      "type": "string"
+     },
+     "viewport": {
+      "anyOf": [
+       {
+        "enum": [
+         "slide",
+         "hd",
+         "desktop",
+         "tablet",
+         "phone",
+         "a4",
+         "square"
+        ],
+        "type": "string"
+       },
+       {
+        "items": {
+         "maximum": 8000,
+         "minimum": 160,
+         "type": "integer"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+       }
+      ],
+      "description": "Design viewport: a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w, h] in CSS px. Default slide."
+     },
+     "w": {
+      "description": "Width in world px.",
+      "exclusiveMinimum": 0,
+      "type": "number"
+     },
+     "x": {
+      "description": "World x of the top-left corner.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y of the top-left corner.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "card_update",
+   "title": "Update a card"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Delete cards"
+   },
+   "description": "Delete cards and the arrows attached to them: one id (or code), several ids, or, with all:true, every card of one kind. Pass id or ids; kind alone deletes nothing unless all is true. Files on disk are never touched. Removing an artboard card excludes its file from workspace auto-resync until you explicitly put it back with artboard_open, card_add, or board_restore. Keep the returned cards and edges if you may want board_restore.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "all": {
+      "description": "Required to delete every card of a kind (kind given, no id/ids).",
+      "type": "boolean"
+     },
+     "id": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "ids": {
+      "description": "Several card ids or codes.",
+      "items": {
+       "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "type": "array"
+     },
+     "kind": {
+      "description": "Only delete cards of this kind. With no id/ids it means every card of this kind, and then all must be true.",
+      "enum": [
+       "artboard",
+       "image",
+       "note",
+       "idea",
+       "shape",
+       "ink",
+       "text",
+       "area"
+      ],
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "card_delete",
+   "title": "Delete cards"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Connect two cards"
+   },
+   "description": "Draw an arrow from one card to another, each named by id or code (1B). Use arrows to show flow: slide order, a user journey between screens, a variant that follows from a design, a note that is about a card. Idempotent. Returns the edge.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "from": {
+      "description": "Source card id or code.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "to": {
+      "description": "Target card id or code.",
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
+   "name": "connect",
+   "title": "Connect two cards"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Remove an arrow"
+   },
+   "description": "Remove an arrow by its edge id (not a card id); board_get lists edges.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "id": {
+      "description": "Edge id from board_get.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "disconnect",
+   "title": "Remove an arrow"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Restore cards"
+   },
+   "description": "Undo a delete: put saved cards and edges back with their original ids, passing the exact objects card_delete returned. Cards already on the board are skipped unless replace:true, which puts the saved version back in place. unlink lists edge ids to remove first. Returns what was restored.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cards": {
+      "description": "Full card objects saved before card_delete.",
+      "items": {
+       "additionalProperties": true,
+       "properties": {
+        "id": {
+         "minLength": 1,
+         "type": "string"
+        },
+        "kind": {
+         "enum": [
+          "artboard",
+          "image",
+          "note",
+          "idea",
+          "shape",
+          "ink",
+          "text",
+          "area"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "id",
+        "kind"
+       ],
+       "type": "object"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "type": "array"
+     },
+     "edges": {
+      "description": "Edges saved before card_delete or disconnect.",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "from": {
+         "description": "Source card id.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "id": {
+         "description": "Edge id.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "to": {
+         "description": "Target card id.",
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "id",
+        "from",
+        "to"
+       ],
+       "type": "object"
+      },
+      "maxItems": 5000,
+      "minItems": 1,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "replace": {
+      "description": "Overwrite cards that are already on the board.",
+      "type": "boolean"
+     },
+     "unlink": {
+      "description": "Edge ids to remove before restoring.",
+      "items": {
+       "description": "Edge id.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 5000,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "board_restore",
+   "title": "Restore cards"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Show files on the board"
+   },
+   "description": "Put files on the board for the person to look at, side by side on one sheet under an optional title and text: 1-12 items, each an .html artboard or an image (png, jpg, gif, webp, avif, svg) given as a file path (absolute or project-relative), an http(s) url, or base64 data plus filename (the Mac app shows neither web URLs nor avif; the Web UI does). An html item becomes a live artboard at its viewport (preset or [w,h], default slide 1920x1080); sizes:[\"phone\",\"tablet\",\"desktop\"] shows one page once per size, captioned, for responsive review. Every card gets a short code (1A, 1B, 2A: sheet number, then letter), returned as code; the person names codes in chat. sequence:true chains the items with arrows (slides in order); after:\"1B\" places the sheet right of that card with an arrow from it (variants of what follows); in:\"Intro\" puts it in that area. Show a file once: later edits to it on disk repaint live.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "Card id or code: place the sheet to its right with an arrow from it.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "in": {
+      "description": "Area name or id to place the sheet in; the area grows to fit.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "items": {
+      "description": "What to show; each item needs exactly one of path, url or data.",
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "data": {
+         "description": "Base64 file content; needs filename.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "filename": {
+         "description": "File name for data, e.g. hero.svg.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "label": {
+         "description": "Caption under the card.",
+         "type": "string"
+        },
+        "path": {
+         "description": "File path, absolute or relative to the project folder.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "sizes": {
+         "description": "html: show the page once per size, side by side.",
+         "items": {
+          "anyOf": [
+           {
+            "enum": [
+             "slide",
+             "hd",
+             "desktop",
+             "tablet",
+             "phone",
+             "a4",
+             "square"
+            ],
+            "type": "string"
+           },
+           {
+            "items": {
+             "maximum": 8000,
+             "minimum": 160,
+             "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+           }
+          ],
+          "description": "Preset or [w, h]."
+         },
+         "maxItems": 6,
+         "minItems": 2,
+         "type": "array"
+        },
+        "url": {
+         "description": "http(s) URL of an image. It shows in the Web UI only, not in the Mac app: prefer path.",
+         "minLength": 1,
+         "type": "string"
+        },
+        "viewport": {
+         "anyOf": [
+          {
+           "enum": [
+            "slide",
+            "hd",
+            "desktop",
+            "tablet",
+            "phone",
+            "a4",
+            "square"
+           ],
+           "type": "string"
+          },
+          {
+           "items": {
+            "maximum": 8000,
+            "minimum": 160,
+            "type": "integer"
+           },
+           "maxItems": 2,
+           "minItems": 2,
+           "type": "array"
+          }
+         ],
+         "description": "Design viewport: a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w, h] in CSS px. Default slide."
+        }
+       },
+       "required": [],
+       "type": "object"
+      },
+      "maxItems": 12,
+      "minItems": 1,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "sequence": {
+      "description": "Chain the items left to right with arrows.",
+      "type": "boolean"
+     },
+     "text": {
+      "description": "Sheet description.",
+      "type": "string"
+     },
+     "title": {
+      "description": "Sheet title (caption note above the items).",
+      "type": "string"
+     },
+     "x": {
+      "description": "World x for the sheet. Omit to auto-place.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y for the sheet. Omit to auto-place.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "type": "object"
+   },
+   "name": "show",
+   "title": "Show files on the board"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Sketch on the board"
+   },
+   "description": "Sketch on the board in one call, as on a whiteboard: shapes with a label inside (shape rect/ellipse/triangle/diamond/star, x/y/w/h, color, fill:true for a tinted backdrop), notes (note text, optional title) and arrows (arrow:[from, to], each a ref you gave an item in this call or a card id/code already on the board). Item x/y are relative to each other; the drawing lands in free space, at x/y, inside an existing area (in:\"Intro\") or wrapped in a new area named section:\"Act 1\" that the person and you can then refer to by name. Use it for a deck outline, a site map or a user flow around the artboards. Returns the area and the cards drawn.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "in": {
+      "description": "Existing area name or id to draw in.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "items": {
+      "description": "Shapes, notes and arrows.",
+      "items": {
+       "anyOf": [
+        {
+         "additionalProperties": false,
+         "properties": {
+          "color": {
+           "description": "Color.",
+           "enum": [
+            "ink",
+            "red",
+            "blue",
+            "green",
+            "yellow"
+           ],
+           "type": "string"
+          },
+          "fill": {
+           "description": "Tinted fill.",
+           "type": "boolean"
+          },
+          "h": {
+           "description": "Height.",
+           "exclusiveMinimum": 0,
+           "type": "number"
+          },
+          "label": {
+           "description": "Text inside the shape.",
+           "maxLength": 200,
+           "minLength": 1,
+           "type": "string"
+          },
+          "ref": {
+           "description": "Name for arrows in this call.",
+           "minLength": 1,
+           "type": "string"
+          },
+          "shape": {
+           "description": "Figure.",
+           "enum": [
+            "rect",
+            "ellipse",
+            "triangle",
+            "diamond",
+            "star"
+           ],
+           "type": "string"
+          },
+          "w": {
+           "description": "Width.",
+           "exclusiveMinimum": 0,
+           "type": "number"
+          },
+          "x": {
+           "description": "x relative to the other items.",
+           "type": "number"
+          },
+          "y": {
+           "description": "y relative to the other items.",
+           "type": "number"
+          }
+         },
+         "required": [
+          "shape",
+          "x",
+          "y",
+          "w",
+          "h"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "h": {
+           "description": "Height.",
+           "exclusiveMinimum": 0,
+           "type": "number"
+          },
+          "note": {
+           "description": "Note text.",
+           "type": "string"
+          },
+          "ref": {
+           "description": "Name for arrows in this call.",
+           "minLength": 1,
+           "type": "string"
+          },
+          "title": {
+           "description": "Note title.",
+           "type": "string"
+          },
+          "w": {
+           "description": "Width.",
+           "exclusiveMinimum": 0,
+           "type": "number"
+          },
+          "x": {
+           "description": "x relative to the other items.",
+           "type": "number"
+          },
+          "y": {
+           "description": "y relative to the other items.",
+           "type": "number"
+          }
+         },
+         "required": [
+          "note",
+          "x",
+          "y"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "arrow": {
+           "description": "[from, to].",
+           "items": {
+            "description": "ref, card id or code.",
+            "minLength": 1,
+            "type": "string"
+           },
+           "maxItems": 2,
+           "minItems": 2,
+           "type": "array"
+          }
+         },
+         "required": [
+          "arrow"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "section": {
+      "description": "Wrap the drawing in a new area with this name.",
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "x": {
+      "description": "World x for the drawing. Omit to auto-place.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y for the drawing. Omit to auto-place.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "type": "object"
+   },
+   "name": "draw",
+   "title": "Sketch on the board"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List artboards"
+   },
+   "description": "List the HTML artboards of this project: every .html/.htm file the canvas watches, whether it is onBoard or excluded (previously removed from the board and skipped by auto-resync), and for those on the board their card id, code, viewport, deck order and current revision. Put an off-board or excluded file back on the board with artboard_open.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "artboard_list",
+   "title": "List artboards"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Open an HTML artboard"
+   },
+   "description": "Put one .html file on the board as a live artboard, or return its card if it is already there. path is absolute or relative to the project folder and must exist: write the file first with your own file tools. viewport is a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w,h]. order is its place in the deck (PDF export and presentation order). Place it with x/y, in (an area) or after (a card code or id); otherwise it lands in free space. Returns the card with its id and code.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "Card id or code: place to its right with an arrow from it.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "in": {
+      "description": "Area name or id to place it in.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "order": {
+      "description": "1-based position in the deck.",
+      "maximum": 10000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "path": {
+      "description": ".html file, absolute or relative to the project folder.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "title": {
+      "description": "Card title (default: the page <title> or file name).",
+      "type": "string"
+     },
+     "viewport": {
+      "anyOf": [
+       {
+        "enum": [
+         "slide",
+         "hd",
+         "desktop",
+         "tablet",
+         "phone",
+         "a4",
+         "square"
+        ],
+        "type": "string"
+       },
+       {
+        "items": {
+         "maximum": 8000,
+         "minimum": 160,
+         "type": "integer"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+       }
+      ],
+      "description": "Design viewport: a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w, h] in CSS px. Default slide."
+     },
+     "x": {
+      "description": "World x. Omit to auto-place.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y. Omit to auto-place.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_open",
+   "title": "Open an HTML artboard"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Create an HTML artboard"
+   },
+   "description": "Create a real .html file on disk in the workspace/project and add it to the board as a live artboard card. Pass html for a full HTML document, or omit html to generate a clean starter wrapping body and stylesheets. Omit path to auto-name the file. Returns the created file path and card with its id and code.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "Card id or code to place after, with an arrow from it.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "body": {
+      "description": "Inner HTML placed inside <body> when html is omitted.",
+      "type": "string"
+     },
+     "html": {
+      "description": "Full HTML document to write; when omitted, generates a clean starter wrapping body.",
+      "type": "string"
+     },
+     "in": {
+      "description": "Area name or id to place the card inside.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "overwrite": {
+      "description": "Overwrite an existing file at path; default false.",
+      "type": "boolean"
+     },
+     "path": {
+      "description": "Relative .html path in the project folder, e.g. \"05-pricing.html\"; auto-named if omitted.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "stylesheets": {
+      "description": "Relative CSS paths emitted as <link rel=\"stylesheet\" href=\"...\"> when html is omitted.",
+      "items": {
+       "description": "Relative CSS path.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 0,
+      "type": "array"
+     },
+     "title": {
+      "description": "Document <title> and card title.",
+      "type": "string"
+     },
+     "viewport": {
+      "anyOf": [
+       {
+        "enum": [
+         "slide",
+         "hd",
+         "desktop",
+         "tablet",
+         "phone",
+         "a4",
+         "square"
+        ],
+        "type": "string"
+       },
+       {
+        "items": {
+         "maximum": 8000,
+         "minimum": 160,
+         "type": "integer"
+        },
+        "maxItems": 2,
+        "minItems": 2,
+        "type": "array"
+       }
+      ],
+      "description": "Design viewport: a preset (slide 1920x1080, hd 1280x720, desktop 1440x900, tablet 820x1180, phone 390x844, a4 1240x1754, square 1080x1080) or [w, h] in CSS px. Default slide."
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "artboard_create",
+   "title": "Create an HTML artboard"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Duplicate an HTML artboard"
+   },
+   "description": "Copy an existing artboard's .html file to a new .html file on disk (preserving layout and stylesheets) and add the copy to the board as a live artboard card. Omit path to auto-name the file; after defaults to the source card. Returns the new file path and card with its id and code.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "description": "Card id or code to place after; defaults to the source card.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "in": {
+      "description": "Area name or id to place the card inside.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "path": {
+      "description": "Relative .html path for the copy; auto-named if omitted.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "title": {
+      "description": "Title for the duplicated document and card.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "cardId"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_duplicate",
+   "title": "Duplicate an HTML artboard"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Inspect artboard elements"
+   },
+   "description": "Look inside an artboard as the renderer laid it out: elements with tag, selector, box (x/y/w/h in artboard CSS px; one split over columns has its parts in pieces), text, key computed styles, editableText, and the source file with its 1-based line. selector (CSS-like: #hero, .title, h1, section > p) narrows the list; x/y (artboard px) hit-tests what sits at that point, e.g. where the person pointed. Also surfaces overflows (elements extending past the viewport or clipped by overflow ancestors), netFailures (missing local images/CSS/fonts or blocked remote URLs), and the file's revision for artboard_patch.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "limit": {
+      "description": "Max elements returned. Default 40 for a whole artboard, 200 with a selector or a point; the answer says when it was cut (truncated, total, hint).",
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "selector": {
+      "description": "CSS-like selector to match.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "styles": {
+      "description": "Include each element's computed styles. Default true with a selector or a point, false for a whole artboard, where they would be more than half of the answer.",
+      "type": "boolean"
+     },
+     "x": {
+      "description": "Hit-test x in artboard CSS px (with y).",
+      "type": "number"
+     },
+     "y": {
+      "description": "Hit-test y in artboard CSS px (with x).",
+      "type": "number"
+     }
+    },
+    "required": [
+     "cardId"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_inspect",
+   "title": "Inspect artboard elements"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Read artboard DOM tree"
+   },
+   "description": "Return a compact indented DOM hierarchy (tree string) for an artboard with tag, #id, .class, [WxH @x,y], L<line>, short text snippet, and [OVERFLOW ...] markers, plus an overflows count and the file's revision.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxDepth": {
+      "description": "Maximum DOM depth to include.",
+      "maximum": 32,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "cardId"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_tree",
+   "title": "Read artboard DOM tree"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Patch an artboard element"
+   },
+   "description": "Surgically edit one element of an artboard's source file: writes a minimal byte-span diff (untouched markup and formatting stay byte-identical; the artboard repaints live). Target it with selector from artboard_inspect or selection_get. text replaces its text; style sets inline CSS properties ({\"color\":\"#111\",\"font-size\":\"64px\"}, null removes one); nudge:[dx,dy] moves and resize:[w,h] sizes it in CSS px; visible:false hides it; delete:true removes the element. Pass revision (from artboard_inspect) to refuse the patch if the file changed since, e.g. another agent edited it. For anything bigger than a tweak, edit the file directly. Returns the result and the file's new revision.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "delete": {
+      "description": "true removes the element from the source.",
+      "type": "boolean"
+     },
+     "nudge": {
+      "description": "Move by [dx, dy] CSS px.",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "resize": {
+      "description": "Set size to [w, h] CSS px.",
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+     },
+     "revision": {
+      "description": "Expected file revision; refuse if the file changed since.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "selector": {
+      "description": "Element selector from artboard_inspect or selection_get.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "style": {
+      "additionalProperties": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "description": "Inline CSS properties to set; null removes one.",
+      "type": "object"
+     },
+     "text": {
+      "description": "New text content.",
+      "type": "string"
+     },
+     "visible": {
+      "description": "false hides the element, true shows it again.",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "cardId",
+     "selector"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_patch",
+   "title": "Patch an artboard element"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Screenshot an artboard"
+   },
+   "description": "See an artboard: renders it natively (about 10 ms, no browser) and returns a PNG as image content, plus its size, revision, overflows (elements extending past the viewport or clipped by overflow ancestors), and netFailures (missing local images/CSS/fonts or blocked remote URLs) so you can catch visual bugs automatically. Look after every visual change before you say you are done. selector crops to one element; scale 0.1-4 (default 1; 0.5 for a quick look at a full slide, 2 for crisp detail of a small crop). Nothing is added to the board.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "scale": {
+      "description": "Pixel scale; default 1.",
+      "maximum": 4,
+      "minimum": 0.1,
+      "type": "number"
+     },
+     "selector": {
+      "description": "Crop to this element.",
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "cardId"
+    ],
+    "type": "object"
+   },
+   "name": "artboard_shot",
+   "title": "Screenshot an artboard"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Export a PDF"
+   },
+   "description": "Export one or more artboards as a multi-page vector PDF with real, selectable text and clickable http(s)/mailto/tel links: pass cardIds in page order, or omit them for every artboard in deck order. out is the file to write (default: an export folder in the project). Returns path, pages, bytes, compression, renderMs, and cardIds.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardIds": {
+      "description": "Artboards in page order.",
+      "items": {
+       "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "type": "array"
+     },
+     "compression": {
+      "description": "PDF compression mode (default: original). original: JPEG files as they are, other photos as JPEG at quality 90, everything else exact. lossless: every pixel of every picture exact, JPEG files as they are; packed harder, but larger than original when photos come as PNG or WebP. share: photos scaled down to fit 2880×1620 and stored as JPEG at quality 86; QR codes, line art, small pictures and transparency stay exact.",
+      "enum": [
+       "original",
+       "lossless",
+       "share"
+      ],
+      "type": "string"
+     },
+     "out": {
+      "description": "Output .pdf path, absolute or project-relative.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "export_pdf",
+   "title": "Export a PDF"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List available fonts"
+   },
+   "description": "List installed system fonts and locally cached Google Fonts (.canvas-data/fonts/) with their available weights, styles (normal/italic), and CSS paths.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Max families returned; default 60, the board's cached families first. The answer says when it was cut (truncated, total, hint).",
+      "maximum": 2000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "query": {
+      "description": "Case-insensitive substring filter on font family name.",
+      "type": "string"
+     },
+     "source": {
+      "description": "Font source to list; default all.",
+      "enum": [
+       "all",
+       "system",
+       "cached"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "fonts_list",
+   "title": "List available fonts"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Install a Google Font locally"
+   },
+   "description": "Download a Google Font family (including Latin and Cyrillic subsets) and cache its CSS and font files locally in .canvas-data/fonts/ so artboards render it deterministically offline and in PDFs. Returns cssRelPath, ready-to-paste linkTag, weights, italic, and cached.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "family": {
+      "description": "Google Font family name, e.g. \"Manrope\", \"Instrument Serif\", \"Inter\".",
+      "minLength": 1,
+      "type": "string"
+     },
+     "italic": {
+      "description": "Also install italic styles for the requested weights; default false.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "weights": {
+      "description": "Font weights to install (100-900); default [400, 500, 600, 700].",
+      "items": {
+       "description": "CSS font weight (100-900).",
+       "maximum": 900,
+       "minimum": 100,
+       "type": "integer"
+      },
+      "maxItems": 18,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "family"
+    ],
+    "type": "object"
+   },
+   "name": "font_install",
+   "title": "Install a Google Font locally"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List projects"
+   },
+   "description": "List the projects kept with your board, each with its card and artboard counts. Work on another by passing project on later calls, or make one with project_create. For the other boards open in the window call boards_list.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "projects_list",
+   "title": "List projects"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Create a project"
+   },
+   "description": "Create a new empty project, kept with your board. Use 1-64 ASCII letters, digits, _ or - for name, then pass that name as project on subsequent calls to work on it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "name": {
+      "description": "Project name: 1-64 ASCII letters, digits, _ or -.",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "project_create",
+   "title": "Create a project"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Read a project file"
+   },
+   "description": "Read a file inside the project workspace (.html, .css, .svg, .json, or binary assets such as images and fonts when encoding is \"base64\"). Useful when napkin-canvas is hosted remotely and you do not have direct local disk access.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "encoding": {
+      "description": "Content encoding: utf8 (default) for text files or base64 for binary assets.",
+      "enum": [
+       "utf8",
+       "base64"
+      ],
+      "type": "string"
+     },
+     "path": {
+      "description": "File path relative to the project root, e.g. \"tokens.css\" or \"assets/logo.svg\".",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "file_read",
+   "title": "Read a project file"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Write a project file"
+   },
+   "description": "Write a file inside the project workspace (creating parent directories as needed via an atomic write) and trigger artboard reload and cache invalidation for dependent .css, images or fonts. Use encoding \"utf8\" (default) for text files or \"base64\" for binary assets.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "content": {
+      "description": "File contents: UTF-8 text when encoding is utf8, or base64-encoded bytes when encoding is base64.",
+      "type": "string"
+     },
+     "encoding": {
+      "description": "Content encoding: utf8 (default) for text files or base64 for binary assets.",
+      "enum": [
+       "utf8",
+       "base64"
+      ],
+      "type": "string"
+     },
+     "path": {
+      "description": "File path relative to the project root, e.g. \"tokens.css\" or \"assets/hero.png\".",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "path",
+     "content"
+    ],
+    "type": "object"
+   },
+   "name": "file_write",
+   "title": "Write a project file"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Get the person's selection"
+   },
+   "description": "What the person has selected on the canvas right now: card ids, the active artboard and, in artboard edit mode, the selected element (selector, tag, file, line, box). When they say \"this\", \"here\" or \"make that bigger\", start here. shot:true also returns a PNG of the selected element or artboard as image content.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "shot": {
+      "description": "Include a PNG of the selection.",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "selection_get",
+   "title": "Get the person's selection"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List agents and claims"
+   },
+   "description": "Who is working on this board right now: every connected agent with name, color, status (idle, inspecting, editing, rendering, waiting_for_tag), cursor, the card or element it is on and its note, plus every active claim (target, holder, note, expiry). Check it before you start so two agents never take the same artboard.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "agents_list",
+   "title": "List agents and claims"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Join the board"
+   },
+   "description": "Announce yourself: your named, colored cursor and avatar appear for the person and the other agents. Call it once when you start, with the agent name you will pass on every call and a note saying what you are about to do. Returns your presence plus the other agents and claims.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "note": {
+      "description": "What you are working on.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "status": {
+      "description": "Your activity.",
+      "enum": [
+       "idle",
+       "inspecting",
+       "editing",
+       "rendering",
+       "waiting_for_tag"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "agent_join",
+   "title": "Join the board"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Move your cursor"
+   },
+   "description": "Show where you are working: move your cursor to cardId (plus selector for an element inside an artboard) or to world x/y, and set status and a short note. Tools that touch a card already move your cursor there; call this for longer work in one place.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The card: the code on its face such as 1B, its id, or for an artboard its file name such as 02-landing.html.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "note": {
+      "description": "What you are doing.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "selector": {
+      "description": "Element inside the artboard.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "status": {
+      "description": "Your activity.",
+      "enum": [
+       "idle",
+       "inspecting",
+       "editing",
+       "rendering",
+       "waiting_for_tag"
+      ],
+      "type": "string"
+     },
+     "x": {
+      "description": "World x.",
+      "type": "number"
+     },
+     "y": {
+      "description": "World y.",
+      "type": "number"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "agent_cursor",
+   "title": "Move your cursor"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Claim a card"
+   },
+   "description": "Take an advisory lock on a card, artboard or area (targetId: id, code or area name) before editing it, so parallel agents never overwrite each other: the person sees a lock chip with your name and agents_list shows it. Fails with the current holder if someone else has it: pick other work, or agent_broadcast to coordinate. Leases expire after ttlSeconds (default 300); claim again to renew, agent_release when done.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "note": {
+      "description": "What you are doing with it.",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "targetId": {
+      "description": "What you are claiming: a card by code such as 1B, id or artboard file name; or an area by name.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "ttlSeconds": {
+      "description": "Lease length in seconds; default 300.",
+      "maximum": 3600,
+      "minimum": 10,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "targetId"
+    ],
+    "type": "object"
+   },
+   "name": "agent_claim",
+   "title": "Claim a card"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Release a claim"
+   },
+   "description": "Release your claim on targetId, or all your claims when it is omitted. Do it as soon as you finish so others can pick the work up.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "targetId": {
+      "description": "The card (code, id or artboard file name) or area name to release.",
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "agent_release",
+   "title": "Release a claim"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Message the other agents"
+   },
+   "description": "Post a short message to every agent on this board and the person's activity feed: what you finished, what you take next, or a request (\"Codex: leave tokens.css to me for 5 min\"). Other agents receive it through events_wait.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "Card the message is about (id or code).",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "text": {
+      "description": "The message.",
+      "maxLength": 1000,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "agent_broadcast",
+   "title": "Message the other agents"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List your mentions"
+   },
+   "description": "List the notes and ideas where the person tagged you: @agent (any agent; the first one to pick it up holds it, never two) or @YourName. Each has cardId, text, the cards it is wired to or about (with codes), its area and, when the note is pinned to an artboard element, pin (selector, file, line, box). Only open ones unless all:true. The board cannot wake you: check whenever you start or finish a piece of work, or use mention_wait.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "all": {
+      "description": "Include answered mentions.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "mentions",
+   "title": "List your mentions"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Reply to a mention"
+   },
+   "description": "Answer a note that tags you: puts your reply (text) in a new note beside it, wired from it, and marks the tag done for you. Tell the person in chat too.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The tagging note's id or code.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "text": {
+      "description": "Your reply.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "cardId",
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "mention_reply",
+   "title": "Reply to a mention"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Mark a mention done"
+   },
+   "description": "Mark a note that tags you as answered without a reply note, when the answer is the change itself.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "cardId": {
+      "description": "The tagging note's id or code.",
+      "minLength": 1,
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "cardId"
+    ],
+    "type": "object"
+   },
+   "name": "mention_done",
+   "title": "Mark a mention done"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Wait for a mention"
+   },
+   "description": "Wait, inside your current chat, until the person tags you (@agent or @YourName): returns {mentions, timedOut:false} as soon as one is open for you, and you now hold those @agent tags so no other agent answers them. Do what each asks, answer with mention_reply or mention_done, then call mention_wait again to keep listening. On timedOut:true nothing came: just call again. seconds (default 50, max 240) bounds one call; many MCP clients give up on a tool call after about 60 s, so keep the default unless yours allows longer. While you wait your cursor shows Waiting for a tag.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "seconds": {
+      "description": "Max seconds to wait; default 50.",
+      "maximum": 240,
+      "minimum": 1,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "mention_wait",
+   "title": "Wait for a mention"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Wait for board events"
+   },
+   "description": "Long-poll the live event stream: returns {events, next, timedOut} as soon as something happens after since (pass next from your previous call; omit it the first time to start from now). Events: artboard_reloaded (a file changed on disk: by you, another agent or the person), selection (the person selected something), presence (agents joined, moved, claimed or released), broadcast (an agent posted a message) and board (cards or edges changed). types filters what wakes you; seconds (default 50, max 240) bounds one call. React to the person and the other agents in real time without polling.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Your display name on the board, e.g. Fable, Codex or Cursor-2: your live cursor, badges and claims carry it and the person tags you with @Name. Pick one no other agent on this board uses and pass it on every call (it is remembered for this session once given).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$",
+      "type": "string"
+     },
+     "project": {
+      "description": "Board project. Defaults to the project you last passed in this session, else NAPKIN_PROJECT, else default. Keep it the same for every step.",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+     },
+     "seconds": {
+      "description": "Max seconds to wait; default 50.",
+      "maximum": 240,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "since": {
+      "description": "next from your previous events_wait.",
+      "minimum": 0,
+      "type": "integer"
+     },
+     "types": {
+      "description": "Only wake for these event types.",
+      "items": {
+       "description": "Event type.",
+       "enum": [
+        "board",
+        "artboard_reloaded",
+        "presence",
+        "selection",
+        "broadcast"
+       ],
+       "type": "string"
+      },
+      "maxItems": 5,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "events_wait",
+   "title": "Wait for board events"
+  }
+ ]
+}

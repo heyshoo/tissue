@@ -1,0 +1,42 @@
+/// The host's clock and random numbers, and what is left of processes: a `curl` that hands out what the host has loaded.
+namespace napkin_wasm
+
+/// Stands still while a call runs, so nothing may wait for it.
+layer HostClock: std.sys.Clock needs { Host } {
+    fn now() -> u64 { (Host.now_ms() * 1_000_000.0).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: Host.now_ms().to_i64() * 1_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+layer HostRandom: std.sys.Random needs { Host } {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.filled(n, 0)
+        if n > 0 { Host.random(mut out[..]) }
+        out
+    }
+}
+
+/// No programs run here. `font.install` asks for its files through `curl`: with this one `pkg/server/fonts.blood` stays as it
+/// is, with its checks of hosts and sizes, and the host has done the loading, redirects included, before the call.
+layer HostProcess: std.sys.Process needs { Host, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program != "curl" { fail unsupported(cmd.program) }
+        fetched(cmd.args)?
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail unsupported("") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOSYS } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+priv fn fetched(args: Vec<str>) -> std.sys.Output needs { Host, std.sys.Fs } fails { std.sys.IoError } {
+    let url: str = if args.is_empty() { "" } else { args[args.len() - 1].clone() }
+    let n = Host.fetched(url)
+    if n <= -100 { return std.sys.Output { status: .Code { code: 0 }, stdout: "${-n} ", stderr: "" } }
+    if n < 0 { return std.sys.Output { status: .Code { code: 6 }, stdout: "", stderr: "the host did not load $url before the call" } }
+    let bytes = taken(n)
+    for i in 1..args.len() { if args[i - 1] == "--output" { std.sys.Fs.write(args[i], bytes.clone())? } }
+    std.sys.Output { status: .Code { code: 0 }, stdout: "200 ", stderr: "" }
+}

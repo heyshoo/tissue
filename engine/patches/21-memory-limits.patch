@@ -1,0 +1,208 @@
+--- a/pkg/pix/pix.blood
++++ b/pkg/pix/pix.blood
+@@ -11,7 +11,7 @@
+ }
+ 
+ /// Pixels of the largest picture there is.
+-pub const MOST: u64 = 64 * 1024 * 1024
++pub const MOST: u64 = 16 * 1024 * 1024
+ 
+ @derive(Copy)
+ pub struct How {
+@@ -73,6 +73,16 @@
+ }
+ /// None for other files, and for those too damaged to say it.
+ pub fn head_of(d: [u8]) -> Option<Head> {
++    let .Some(h) = head_any(d) else { return .None }
++    if h.w.to_u64() * h.h.to_u64() > MOST { return .None }
++    .Some(h)
++}
++/// Width and height of a JPEG or PNG, even when it is larger than MOST.
++pub fn dimensions(d: [u8]) -> Option<(u32, u32)> {
++    let .Some(h) = head_any(d) else { return .None }
++    .Some((h.w, h.h))
++}
++fn head_any(d: [u8]) -> Option<Head> {
+     if is_png(d) {
+         if d.len() < 33 || !d[12..16].eq(b"IHDR") { return .None }
+         let at: u64 = 33
+@@ -101,7 +111,7 @@
+     }
+     .None
+ }
+-priv fn sized(w: u32, h: u32, opaque: bool, parts: u32) -> Option<Head> { if w == 0 || h == 0 || w.to_u64() * h.to_u64() > MOST { .None } else { .Some(Head { w, h, opaque, parts }) } }
++priv fn sized(w: u32, h: u32, opaque: bool, parts: u32) -> Option<Head> { if w == 0 || h == 0 { .None } else { .Some(Head { w, h, opaque, parts }) } }
+ 
+ /// The ICC profile whoever shows a JPEG as it is has to know, empty when its colours are sRGB. None when
+ /// only [[decode]] gets its colours right.
+--- a/pkg/doc/engine.blood
++++ b/pkg/doc/engine.blood
+@@ -30,7 +30,7 @@
+ }
+ 
+ /// Kept for documents to come.
+-priv const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024
++priv const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024
+ 
+ pub fn Engine.new() -> Engine needs { sk.Lib, std.sys.Fs } {
+     use_system_fonts()
+@@ -44,9 +44,13 @@
+ 
+ priv fn content_key(bytes: [u8]) -> str { "${std.hash.wyhash(bytes, 0)}:${bytes.len()}" }
+ 
+-/// The raster in `bytes` with a reference for the caller, or `.None` when it is not one. `upright`
+-/// turns it as its EXIF orientation says.
+-fn Engine.raster(mut e: Engine, bytes: [u8], upright: bool) -> Option<Raster> needs { sk.Lib } {
++/// Why bytes could not become a raster.
++pub enum RasterError {
++    NotImage
++    TooLarge { width: u64, height: u64 }
++}
++/// The raster in `bytes` with a reference for the caller. `upright` turns it as its EXIF orientation says.
++fn Engine.raster(mut e: Engine, bytes: [u8], upright: bool) -> Result<Raster, RasterError> needs { sk.Lib } {
+     e.tick += 1
+     let way = if upright { pix.orientation_of(bytes) } else { 1 }
+     let key = content_key(bytes)
+@@ -55,15 +59,19 @@
+         let r = Raster { used: e.tick, ..hit }
+         e.images.insert(key, r)
+         r.image.retain()
+-        return .Some(r)
++        return .Ok(r)
++    }
++    if pix.dimensions(bytes) is .Some(size) {
++        let (w, h) = size
++        if w.to_u64() * h.to_u64() > MAX_PHOTO { return .Err(RasterError.TooLarge { width: w.to_u64(), height: h.to_u64() }) }
+     }
+     if photo(bytes, upright) is .Some(img) {
+-        return .Some(e.keep(key, Raster { image: img, w: img.width().to_u32(), h: img.height().to_u32(), size: bytes.len(), used: e.tick }))
++        return .Ok(e.keep(key, Raster { image: img, w: img.width().to_u32(), h: img.height().to_u32(), size: bytes.len(), used: e.tick }))
+     }
+-    let .Some(p) = pix.decode(bytes, pix.How { upright }) else { return .None }
++    let .Some(p) = pix.decode(bytes, pix.How { upright }) else { return .Err(RasterError.NotImage) }
+     let img = sk.Image.from_rgba(p.w.to_i32(), p.h.to_i32(), false, p.rgba)
+-    if img.is_none() { return .None }
+-    .Some(e.keep(key, Raster { image: img, w: p.w, h: p.h, size: p.rgba.len(), used: e.tick }))
++    if img.is_none() { return .Err(RasterError.NotImage) }
++    .Ok(e.keep(key, Raster { image: img, w: p.w, h: p.h, size: p.rgba.len(), used: e.tick }))
+ }
+ /// With a reference for the engine and one for the caller.
+ fn Engine.keep(mut e: Engine, move key: str, r: Raster) -> Raster needs { sk.Lib } {
+@@ -89,7 +97,7 @@
+ /// Smaller PNGs are not worth unpacking twice.
+ priv const LARGE_PNG: u64 = 1024 * 1024
+ /// Pixels. A larger picture would push everything else out each time it is drawn.
+-priv const MAX_PHOTO: u64 = 64 * 1024 * 1024
++priv const MAX_PHOTO: u64 = 16 * 1024 * 1024
+ priv fn is_jpeg(b: [u8]) -> bool { b.len() > 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff }
+ priv fn png_pixels(b: [u8]) -> u64 {
+     if b.len() < 24 || b[0] != 0x89 || b[1] != 'P' || b[2] != 'N' || b[3] != 'G' { return 0 }
+--- a/pkg/doc/net.blood
++++ b/pkg/doc/net.blood
+@@ -16,6 +16,8 @@
+     /// Canonical paths, once each, in the order they were first read.
+     pub loaded_files: Vec<str> = []
+     pub failures: Vec<NetFailure> = []
++    /// A picture that is too large to decode: drawing fails with this error.
++    pub fatal: Vec<NetFailure> = []
+     /// Files that were asked for and could not be read: the document would look different with them.
+     pub missing_files: Vec<str> = []
+     /// Bytes of style sheets read, which count for documents in frames.
+@@ -48,6 +50,11 @@
+ 
+ fn FileNet.fail_with(mut n: FileNet, url: str, move reason: str) {
+     n.failures.push(NetFailure { url: short_url(url), reason })
++}
++fn FileNet.fatal_with(mut n: FileNet, url: str, move reason: str) {
++    let short = short_url(url)
++    n.failures.push(NetFailure { url: short.clone(), reason: reason.clone() })
++    n.fatal.push(NetFailure { url: short, reason })
+ }
+ 
+ fn FileNet.load_file(mut n: FileNet, url: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+--- a/pkg/doc/load.blood
++++ b/pkg/doc/load.blood
+@@ -280,13 +280,17 @@
+     if url == "" || url.starts_with("#") || d.assets.find(url).is_some() { return }
+     let .Some(bytes) = d.net.load(url) else { return }
+     match e.raster(bytes, true) {
+-        .Some(r) => {
++        .Ok(r) => {
+             d.assets.add(raster_asset(url.clone(), r, d.keep_image(r.image)))
+-            if any_as_taken(d.styles) && pix.orientation_of(bytes) != 1 && e.raster(bytes, false) is .Some(raw) {
++            if any_as_taken(d.styles) && pix.orientation_of(bytes) != 1 && e.raster(bytes, false) is .Ok(raw) {
+                 d.assets.add(raster_asset(vg.as_taken(url), raw, d.keep_image(raw.image)))
+             }
+         }
+-        .None => {
++        .Err(.TooLarge { width, height }) => {
++            d.net.fatal_with(url, "picture ${width}x${height} has ${width * height} pixels, more than ${pix.MOST / 1_000_000} million (${pix.MOST})")
++            return
++        }
++        .Err(.NotImage) => {
+             if !d.load_svg(mut e, bytes, url, false) {
+                 d.net.fail_with(url, "not an image this build can decode")
+                 return
+--- a/pkg/doc/svg.blood
++++ b/pkg/doc/svg.blood
+@@ -28,7 +28,7 @@
+     for link in svg_links(svg.tree, base) {
+         if assets.find(link).is_some() { continue }
+         let .Ok((_, data)) = decode_data_url(link) else { continue }
+-        if e.raster(data, true) is .Some(r) {
++        if e.raster(data, true) is .Ok(r) {
+             images.push(r.image)
+             assets.add(vg.Asset { url: link.clone(), image: handles.image(r.image), w: r.w.to_f32(), h: r.h.to_f32(), ratio: r.w.to_f32() / r.h.to_f32() })
+         }
+--- a/pkg/doc/document.blood
++++ b/pkg/doc/document.blood
+@@ -317,6 +317,13 @@
+     out
+ }
+ 
++/// A picture that is too large to decode, if there is one. Drawing fails with this instead of a wrong picture.
++pub fn ArtboardDoc.fatal_image(d: ArtboardDoc) -> Option<(str, str)> {
++    if !d.net.fatal.is_empty() { return .Some((d.net.fatal[0].url.clone(), d.net.fatal[0].reason.clone())) }
++    for f in d.frames { if f.page.fatal_image() is .Some(bad) { return .Some(bad) } }
++    .None
++}
++
+ /// The `<title>` with whitespace collapsed, if there is one.
+ pub fn ArtboardDoc.title(d: ArtboardDoc) -> Option<str> {
+     let root = d.tree.root()
+--- a/pkg/render/artboard.blood
++++ b/pkg/render/artboard.blood
+@@ -7,7 +7,9 @@
+ pub const MAX_RASTER_SCALE: f32 = 4.0
+ /// Longest edge of a cached raster in px.
+ pub const MAX_RASTER_EDGE: u32 = 16384
+-pub const DEFAULT_MAX_RASTER_BYTES: u64 = 256 * 1024 * 1024
++/// Most output pixels one picture may have: 8 Mi, the same as `shot.fits_raster`.
++pub const MAX_OUTPUT_PIXELS: u64 = shot.MAX_OUTPUT_PIXELS
++pub const DEFAULT_MAX_RASTER_BYTES: u64 = 16 * 1024 * 1024
+ pub const DEFAULT_MAX_PICTURES: u64 = 256
+ 
+ priv const MAX_RASTERS_PER_ARTBOARD: u64 = 3
+@@ -58,6 +60,7 @@
+ /// The page in CSS px, clipped to its own edges: artboards are pages, so no shadow or transform bleeds
+ /// out.
+ pub fn page_picture(mut e: doc.Engine, d: doc.ArtboardDoc, scale: f32, pdf: bool, links: bool) -> gfx.Picture needs { sk.Lib } fails { RenderError } {
++    if d.fatal_image() is .Some(bad) { fail RenderError.Decode { path: bad.0, reason: bad.1 } }
+     let (w, h) = (d.viewport[0], d.viewport[1])
+     if w == 0 || h == 0 { fail RenderError.EmptyViewport { width: w, height: h } }
+     let c = gfx.Canvas.new(gfx.Rect.xywh(0.0, 0.0, w.to_f32(), h.to_f32()))
+--- a/pkg/shot/shot.blood
++++ b/pkg/shot/shot.blood
+@@ -35,8 +35,10 @@
+         for o in mut r.free { if o is .None { std.mem.swap(mut back, mut o) } }
+     })
+ }
+-/// Whether a picture may be so large: pixels take four bytes, and 2 GB are the most.
+-pub fn fits_raster(w: i32, h: i32) -> bool { w > 0 && h > 0 && w.to_i64() * h.to_i64() <= 536870911 }
++/// Most output pixels one picture may have: 8 Mi.
++pub const MAX_OUTPUT_PIXELS: u64 = 8 * 1024 * 1024
++/// Whether a picture may be so large: pixels take four bytes, and 8 Mi pixels are the most.
++pub fn fits_raster(w: i32, h: i32) -> bool { w > 0 && h > 0 && w.to_i64() * h.to_i64() <= MAX_OUTPUT_PIXELS.to_i64() }
+ /// Lets go of the pixels of photos nobody drew for some seconds. Call it now and then.
+ pub fn rest_photos() needs { sk.Lib } { if sk.shared(RASTERS, 0) != 0 { with_rasters({ mut r => r.album.tidy(std.perf.now_ns()) }) } }
+ /// Lets go of all kept rasters but one.

@@ -1,0 +1,20 @@
+/// Napkin's server and drawing engine as a WebAssembly module: `ABI.md` says what it offers. What it needs from outside
+/// (files, and where the answer goes) are the `nw_*` and `nk_*` imports that JavaScript fills in.
+Package {
+    name: "napkin_wasm"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["nw_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [
+        Dep { name: "doc", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "render", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "lone" }
+        Dep { name: "model" }
+        Dep { name: "server", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "sk", allow_ffi: true }
+        Dep { name: "watcher", caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "web", caps: [.Clock, .Net, .Scheduler], allow_ffi: true }
+    ]
+}

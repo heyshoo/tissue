@@ -1,0 +1,255 @@
+diff --git a/pkg/model/presence_kept.blood b/pkg/model/presence_kept.blood
+new file mode 100644
+index 0000000..2f69f86
+--- /dev/null
++++ b/pkg/model/presence_kept.blood
+@@ -0,0 +1,9 @@
++/// Presence that outlives the process, for a host that saves it.
++namespace model
++
++/// Every claim, expired ones too.
++pub fn PresenceHub.all_claims(h: PresenceHub) -> Vec<Claim> { h.held.clone() }
++
++pub fn PresenceHub.restored(agents: Vec<AgentPresence>, claims: Vec<Claim>, selection: HumanSelection, messages: Vec<AgentMessage>) -> PresenceHub {
++    PresenceHub { roster: agents.clone(), held: claims.clone(), picked: selection.clone(), feed: messages.clone() }
++}
+diff --git a/pkg/server/embedded.blood b/pkg/server/embedded.blood
+new file mode 100644
+index 0000000..0c065bc
+--- /dev/null
++++ b/pkg/server/embedded.blood
+@@ -0,0 +1,234 @@
++/// A board inside a host that has the network, the clock and the disk: no port, no threads, no watcher. Every call answers at
++/// once, and what only lives in memory can be taken out and put back.
++namespace server
++
++/// Opens a board whose pages are drawn by whoever asks for them.
++pub fn open_embedded(config: ServerConfig) -> AppState needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { ServerError } {
++    let stop = web.Stop.new()
++    defer stop.release()
++    let worker = DocWorkers.stopped_by(1, stop.share())
++    defer worker.release()
++    AppState.open(config.settled()?, worker, stop)?
++}
++
++/// Puts the artboards of the folder on the board, as when a server starts.
++pub fn AppState.mirror_folder(s: AppState) needs { model.StoreListener, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { ServerError } {
++    let synced: Result<Vec<model.Card>, model.ModelError> = try sync_workspace(s.store, s.config.default_project, s.discovered_artboards())
++    if synced is .Err(why) { fail ServerError.from_model(why) }
++}
++
++/// What the watcher does with files that changed: new pages become cards, and cards whose page or its files changed are
++/// told to reload. `foreign` are files that no operation wrote.
++pub fn AppState.files_changed(s: AppState, paths: Vec<str>, foreign: bool) needs { DocServices, model.StoreListener, std.sys.Random } {
++    let seen: Vec<str> = []
++    for path in paths {
++        let file = resolved_or_same(path)
++        if seen.contains(file) || file.ends_with("/board.json") { continue }
++        seen.push(file)
++    }
++    if seen.is_empty() { return }
++    let folder: str = s.workspace ?? ""
++    if foreign {
++        for file in seen {
++            s.worker.invalidate(file)
++            // The watcher does not know the pages of the other projects
++            if is_html(file) && is_file(file) && (folder.is_empty() || !is_below(file, folder) || file.contains("/.")) {
++                let bytes = std.sys.Fs.read_os(std.path.OsPath.from_str(file)) catch { _ => continue }
++                s.artboard_written(file, watcher.sha256_hex(bytes))
++            }
++        }
++    }
++    if s.watching.len_linear() == 0 { return }
++    for event in s.watching[0].notice(seen) { s.handle_watch_event(event) }
++}
++
++/// What a `GET` of `/render`, `/media` or `/export` answers. `query` is still encoded.
++pub fn AppState.get(s: AppState, kind: str, project: str, name: str, query: str, if_none_match: Option<str>) -> web.Response needs { DocServices, std.sys.Random } {
++    let headers: Vec<web.Field> = []
++    if if_none_match is .Some(tag) { headers.push(web.Field { name: "if-none-match", value: tag.clone(), ascii: true }) }
++    let request = web.Request { method: "GET", target: "/", path: "/", query: query.clone(), minor: 1, headers, body: std.bytes.Bytes.new() }
++    let reply: Result<web.Response, ServerError> = try {
++        match kind {
++            "media" => media(s, project, name)?
++            "render" => render_artboard(s, project, name, request, { => true })?
++            "export" => export_project_pdf(s, project, name, request, { => true })?
++            _ => fail ServerError.not_found("Nothing is served as `$kind`")
++        }
++    }
++    match move reply {
++        .Ok(response) => move response
++        .Err(why) => failure(why)
++    }
++}
++
++/// `{"seq":7,"events":[{"seq":7,"type":"board","data":{...}}],"snapshot":false}`: what was published after `since`, or, without
++/// one or when some of that is not kept any more, the snapshot an event stream begins with.
++pub fn AppState.events_json(s: AppState, said: Option<str>, since: Option<u64>) -> str needs { std.sys.Clock, std.sys.Fs } fails { ServerError } {
++    let project = s.project_named(said)?
++    let hub = s.hub(project)
++    defer ProjectHub.release(move hub)
++    let seq = hub.seq()
++    let rows: Vec<str> = []
++    let snapshot = true
++    if since is .Some(from) && from <= seq && from >= hub.lost() {
++        snapshot = false
++        for missed in hub.events_since(from, []).0 { rows.push(event_row(missed.seq, missed.event)) }
++    } else {
++        rows.push(event_row(seq, board_event(project, s.board(project)?)))
++        rows.push(event_row(seq, hub.presence_event()))
++        rows.push(event_row(seq, .Selection { project: project.clone(), selection: hub.selection() }))
++    }
++    let out = Obj.new()
++    out.count("seq", seq)
++    out.raw("events", json_array(rows))
++    out.flag("snapshot", snapshot)
++    out.finish()
++}
++
++priv fn event_row(seq: u64, event: model.BoardEvent) -> str {
++    let out = Obj.new()
++    out.count("seq", seq)
++    out.text("type", event_type(event))
++    out.raw("data", event_json(seq, event))
++    out.finish()
++}
++
++/// Drops the hubs of projects that were only asked for: nothing ever happened there. Between calls nobody else holds one.
++priv fn CollabState.drop_unused(c: CollabState) {
++    lone.sure(std.sync.Shared.try_with_mutex(c.table) { mut t =>
++        while t.hubs.find_index({ h => h.seq() == 0 }) is .Some(at) {
++            if move t.hubs.try_remove(at) is .Some(gone) { ProjectHub.release(move gone) }
++        }
++    })
++}
++
++/// Drops expired claims and agents that left; the time in ms when the next of them is due, 0 for none.
++pub fn AppState.maintain(s: AppState) -> u64 needs { std.sys.Clock } {
++    s.collab.drop_unused()
++    s.collab.maintain(IDLE_AGENT_MS)
++    let next: u64 = std.u64.MAX
++    for project in s.collab.projects() {
++        let hub = s.hub(project)
++        let (agents, claims) = hub.agents_and_claims()
++        hub.release()
++        // An agent goes when it was away for longer than that
++        for agent in agents { next = std.num.min(next, agent.last_seen_ms + IDLE_AGENT_MS + 1) }
++        for claim in claims { next = std.num.min(next, claim.expires_at_ms) }
++    }
++    if next == std.u64.MAX { 0 } else { next }
++}
++
++// ----- out of memory and back -----------------------------------------------------------
++
++/// One kept event. The newest board is on disk, so its event only says that there was one.
++@derive(std.Json)
++priv struct KeptEvent {
++    seq: u64
++    event: Option<model.BoardEvent>
++}
++
++@derive(std.Json)
++priv struct KeptHub {
++    project: str
++    seq: u64
++    lost: u64
++    events: Vec<KeptEvent>
++    agents: Vec<model.AgentPresence>
++    claims: Vec<model.Claim>
++    selection: model.HumanSelection
++    messages: Vec<model.AgentMessage>
++}
++
++@derive(std.Json)
++priv struct KeptHubs { hubs: Vec<KeptHub> }
++
++/// The newest event that is not kept any more.
++fn ProjectHub.lost(h: ProjectHub) -> u64 { lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => s.lost }) }
++
++priv fn ProjectHub.kept(h: ProjectHub) -> KeptHub {
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
++        let events: Vec<KeptEvent> = []
++        for one in s.ring { events.push(KeptEvent { seq: one.seq, event: if one.event is .Board { .. } { .None } else { .Some(one.event.clone()) } }) }
++        KeptHub {
++            project: h.project.clone(), seq: s.seq, lost: s.lost, events, agents: s.presence.agents(), claims: s.presence.all_claims(),
++            selection: s.presence.selection().to_owned(), messages: s.presence.messages(),
++        }
++    })
++}
++
++/// Of all projects together, as JSON: kept events and messages above this go, the oldest first. Every call pays for writing them out.
++priv const KEPT_BYTES: u64 = 2 * 1024 * 1024
++
++/// How much of a hub is events and messages, which only grow.
++priv fn told_bytes(kept: KeptHub) -> u64 { std.json.encode(kept.events).len() + std.json.encode(kept.messages).len() }
++
++/// Forgets the older half of the events and messages. Who asks for them gets the snapshot, as for all that is not kept.
++priv fn ProjectHub.forget_half(h: ProjectHub) {
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
++        let gone = (s.ring.len() + 1) / 2
++        if gone > 0 {
++            s.lost = s.ring[gone - 1].seq
++            s.ring = s.ring[gone..s.ring.len()].to_vec()
++        }
++        let messages = s.presence.messages()
++        s.presence = model.PresenceHub.restored(s.presence.agents(), s.presence.all_claims(), s.presence.selection().to_owned(), messages[(messages.len() + 1) / 2..messages.len()].to_vec())
++    })
++}
++
++/// Everything the hubs of all projects hold, as JSON: the same text while nothing changes. A project that was only asked for has nothing to keep.
++pub fn AppState.dump(s: AppState) -> str {
++    let all = KeptHubs { hubs: [] }
++    for project in s.collab.projects() {
++        let hub = s.hub(project)
++        if hub.seq() > 0 { all.hubs.push(hub.kept()) }
++        hub.release()
++    }
++    all.hubs.sort_by { a, b => a.project.cmp(b.project) }
++    let out = std.json.encode(all)
++    if out.len() <= KEPT_BYTES { return out }
++    let sizes: Vec<u64> = []
++    for kept in all.hubs { sizes.push(told_bytes(kept)) }
++    loop {
++        let (total, largest): (u64, u64) = (0, 0)
++        for i in 0..sizes.len() {
++            total += sizes[i]
++            if sizes[i] > sizes[largest] { largest = i }
++        }
++        // Two empty lists are four bytes
++        if total <= KEPT_BYTES || sizes[largest] <= 4 { break }
++        let hub = s.hub(all.hubs[largest].project)
++        hub.forget_half()
++        all.hubs[largest] = hub.kept()
++        hub.release()
++        sizes[largest] = told_bytes(all.hubs[largest])
++    }
++    std.json.encode(all)
++}
++
++/// Puts back what [[server.AppState.dump]] gave, into a board just opened.
++pub fn AppState.restore(s: AppState, dumped: str) needs { std.sys.Fs } fails { ServerError } {
++    let all: KeptHubs = std.json.decode<KeptHubs>(dumped) catch { why => fail ServerError.internal("The saved events and presence cannot be read: $why") }
++    for kept in all.hubs {
++        let ring: Vec<SequencedEvent> = []
++        for one in kept.events {
++            let event: model.BoardEvent = match one.event {
++                .Some(known) => known.clone()
++                .None => board_event(kept.project, s.board(kept.project)?)
++            }
++            ring.push(SequencedEvent { seq: one.seq, event })
++        }
++        let hub = s.hub(kept.project)
++        lone.sure(std.sync.Shared.try_with_mutex(hub.state) { mut h =>
++            h.seq = kept.seq
++            h.lost = kept.lost
++            h.ring = ring.clone()
++            h.presence = model.PresenceHub.restored(kept.agents, kept.claims, kept.selection, kept.messages)
++        })
++        hub.release()
++    }
++}
++
++/// A [[server.Caller]] from what a request said.
++pub fn caller(project: Option<str>, agent: Option<str>, board: Option<str>, unreadable_agent: bool, again: bool) -> Caller {
++    Caller { project: project.clone(), agent: agent.clone(), board: board.clone(), unreadable_agent, again }
++}

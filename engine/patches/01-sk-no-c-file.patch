@@ -1,0 +1,11 @@
+--- a/pkg/sk/package.blood
++++ b/pkg/sk/package.blood
+@@ -6,7 +6,7 @@
+     test_caps: [.Env, .Fs, .Scheduler, .Stdio]
+     ffi: Ffi {
+         symbols: ["nk_*", "CF*", "sysconf"]
+-        common: Link { c_sources: ["native/shared.c"] }
++        // In wasm the host has the `nk_*` functions of `native/shared.c`
+         macos: Link { frameworks: ["CoreFoundation"] }
+     }
+ }

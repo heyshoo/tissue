@@ -1,0 +1,852 @@
+--- a/pkg/ras/image.blood
++++ b/pkg/ras/image.blood
+@@ -19,32 +19,48 @@
+     w: i32
+     h: i32
+     alpha: i32
+-    /// Empty when only smaller sizes are there.
+-    px: Vec<u32>
++    /// Empty when only smaller sizes are there. Four bytes a pixel, red in the low byte.
++    px: Vec<u8>
+     /// Each half the size of the one before. Those before `first` are empty.
+     mips: Vec<Mip>
+     /// The largest size there is, 0 for the image itself.
+     first: u32 = 0
+-}
+-/// One size of an image, red in the low byte.
++    /// A photo that is decoded only when a drawing needs it, and dropped again afterwards.
++    photo: pix.Photo = pix.NO_PHOTO
++    first_req: u32 = 0
++    smaller_req: bool = false
++}
++/// One size of an image, red in the low byte: four bytes a pixel.
+ pub struct Mip {
+     pub w: i32
+     pub h: i32
+-    pub px: Vec<u32>
++    pub px: Vec<u8>
++}
++
++/// Bytes of words, red in the low byte.
++pub fn words_to_bytes(px: [u32]) -> Vec<u8> {
++    let o: Vec<u8> = Vec.zeroed_u8(px.len() * 4)
++    let i: u64 = 0
++    while i + 8 <= px.len() {
++        std.simd.u32x8.load_slice(px, i).store(mut o, 4 * i)
++        i += 8
++    }
++    while i < px.len() { std.bytes.store_u32_le_slice(mut o, 4 * i, px[i]); i += 1 }
++    o
+ }
+ 
+ /// An image from red, green, blue and alpha bytes, or `NO_IMAGE` when there are too few.
+ pub fn Store.image(mut st: Store, w: i32, h: i32, premultiplied: bool, px: [u8]) -> gfx.Image {
+     if w <= 0 || h <= 0 || px.len() / 4 < w.to_u64() * h.to_u64() { return gfx.NO_IMAGE }
+-    let o: Vec<u32> = Vec.with_capacity(w.to_u64() * h.to_u64())
+-    for i in 0..(w.to_u64() * h.to_u64()) {
+-        o.push(px[4 * i].to_u32() | px[4 * i + 1].to_u32() << 8 | px[4 * i + 2].to_u32() << 16 | px[4 * i + 3].to_u32() << 24)
+-    }
+-    st.image_of(w, h, if premultiplied { PREMULTIPLIED } else { STRAIGHT }, move o)
++    st.image_of_bytes(w, h, if premultiplied { PREMULTIPLIED } else { STRAIGHT }, px.to_vec())
+ }
+ /// The same from pixels, red in the low byte.
+ pub fn Store.image_of(mut st: Store, w: i32, h: i32, alpha: i32, move px: Vec<u32>) -> gfx.Image {
+-    if w <= 0 || h <= 0 || px.len() < w.to_u64() * h.to_u64() { return gfx.NO_IMAGE }
++    st.image_of_bytes(w, h, alpha, words_to_bytes(px.view_of()))
++}
++/// The same from bytes, red in the low byte. The caller hands its buffer over.
++pub fn Store.image_of_bytes(mut st: Store, w: i32, h: i32, alpha: i32, move px: Vec<u8>) -> gfx.Image {
++    if w <= 0 || h <= 0 || px.len() < w.to_u64() * h.to_u64() * 4 { return gfx.NO_IMAGE }
+     st.images.push(ImageRec { w, h, alpha, px: move px, mips: [] })
+     gfx.Image { id: st.images.len().to_u32(), w, h }
+ }
+@@ -66,11 +82,11 @@
+     if i.w <= 0 || i.h <= 0 || sizes.is_empty() || first > 30 { return }
+     let mips: Vec<Mip> = []
+     for k in 1..first { mips.push(Mip { px: [], ..size_of(i.w, i.h, k) }) }
+-    let own: Vec<u32> = []
++    let own: Vec<u8> = []
+     let n = first
+     for m in move sizes {
+         let right = size_of(i.w, i.h, n)
+-        if m.w != right.w || m.h != right.h || m.px.len() < m.w.to_u64() * m.h.to_u64() { return }
++        if m.w != right.w || m.h != right.h || m.px.len() < m.w.to_u64() * m.h.to_u64() * 4 { return }
+         if n == 0 { own = move m.px } else { mips.push(move m) }
+         n += 1
+     }
+@@ -78,6 +94,51 @@
+     let k = gfx.Image { id: st.images.len().to_u32(), w: i.w, h: i.h }
+     if all { st.make_mipmaps(k) }
+     let _ = st.names.insert(i.id, k.id)
++}
++/// Keeps a photo as a lazy image: its pixels are decoded for one operation and dropped after it.
++pub fn Store.give_lazy_photo(mut st: Store, i: gfx.Image, opaque: bool, first: u32, p: pix.Photo, smaller: bool) {
++    if i.w <= 0 || i.h <= 0 || p.is_none() { return }
++    p.retain()
++    st.images.push(ImageRec {
++        w: i.w, h: i.h, alpha: if opaque { OPAQUE } else { PREMULTIPLIED }, px: [], mips: [], first: 0,
++        photo: p, first_req: first, smaller_req: smaller,
++    })
++    let k = gfx.Image { id: st.images.len().to_u32(), w: i.w, h: i.h }
++    let _ = st.names.insert(i.id, k.id)
++}
++/// Decodes a lazy image if it has no pixels yet.
++pub fn Store.ensure_image(mut st: Store, i: gfx.Image) {
++    let k = known(st, i)
++    if k.id == 0 || k.id.to_u64() > st.images.len() { return }
++    let at = k.id.to_u64() - 1
++    let rec = st.images[at]
++    if rec.photo.is_none() || rec.px.len() > 0 || rec.mips.len() > 0 || rec.first > 0 { return }
++    let first = rec.first_req
++    let smaller = rec.smaller_req
++    let .Some(m) = unpack_photo(rec.photo, rec.w, rec.h, first) else { return }
++    if first == 0 {
++        st.images[at].px = m.px
++        st.images[at].mips = []
++        st.images[at].first = 0
++    } else {
++        let mips: Vec<Mip> = []
++        for kk in 1..first { mips.push(Mip { px: [], ..size_of(rec.w, rec.h, kk) }) }
++        mips.push(m)
++        st.images[at].px = []
++        st.images[at].mips = mips
++        st.images[at].first = first
++    }
++    if smaller { st.make_mipmaps(k) }
++}
++/// Drops the pixels of every lazy photo; the next use decodes it again.
++pub fn Store.release_lazy_photos(mut st: Store) {
++    for i in 0..st.images.len() {
++        if !st.images[i].photo.is_none() {
++            st.images[i].px = []
++            st.images[i].mips = []
++            st.images[i].first = 0
++        }
++    }
+ }
+ /// Gives back what `give_image` got and made, from the largest size on.
+ pub fn Store.take_image(mut st: Store, i: gfx.Image) -> Vec<Mip> {
+@@ -85,7 +146,7 @@
+     let o: Vec<Mip> = []
+     if !has_image(st, k) { return o }
+     let n = k.id.to_u64() - 1
+-    let (px, mips): (Vec<u32>, Vec<Mip>) = ([], [])
++    let (px, mips): (Vec<u8>, Vec<Mip>) = ([], [])
+     std.mem.swap(mut px, mut st.images[n].px)
+     std.mem.swap(mut mips, mut st.images[n].mips)
+     if px.len() > 0 { o.push(Mip { w: st.images[n].w, h: st.images[n].h, px: move px }) }
+@@ -103,6 +164,7 @@
+ }
+ /// Forgets every image. Fonts stay.
+ pub fn Store.drop_images(mut st: Store) {
++    for i in 0..st.images.len() { if !st.images[i].photo.is_none() { st.images[i].photo.free() } }
+     st.images.clear()
+     st.names.clear()
+ }
+@@ -110,12 +172,13 @@
+ priv fn cut_of(mut st: Store, from: Store, i: gfx.Image, r: gfx.IRect) -> gfx.Image {
+     if !is_whole(from, i) { return gfx.NO_IMAGE }
+     let a = from.images[i.id.to_u64() - 1]
+-    let o: Vec<u32> = Vec.with_capacity(r.width().to_u64() * r.height().to_u64())
++    let o: Vec<u8> = []
+     for y in r.t..r.b {
+-        let at = y.to_u64() * a.w.to_u64()
+-        for v in a.px[(at + r.l.to_u64())..(at + r.r.to_u64())] { o.push(v) }
+-    }
+-    st.image_of(r.width(), r.height(), a.alpha, move o)
++        let at = (y.to_u64() * a.w.to_u64() + r.l.to_u64()) * 4
++        let end = (y.to_u64() * a.w.to_u64() + r.r.to_u64()) * 4
++        for v in a.px[at..end] { o.push(v) }
++    }
++    st.image_of_bytes(r.width(), r.height(), a.alpha, move o)
+ }
+ /// Width and height.
+ pub fn Store.image_size(st: Store, i: gfx.Image) -> (i32, i32) {
+@@ -125,9 +188,11 @@
+ /// Gives the pixels back. Whatever still names the image draws nothing.
+ pub fn Store.free_image(mut st: Store, i: gfx.Image) {
+     if !has_image(st, i) { return }
+-    st.images[i.id.to_u64() - 1].px = []
+-    st.images[i.id.to_u64() - 1].mips = []
+-    st.images[i.id.to_u64() - 1].first = 0
++    let at = i.id.to_u64() - 1
++    if !st.images[at].photo.is_none() { st.images[at].photo.free(); st.images[at].photo = pix.NO_PHOTO }
++    st.images[at].px = []
++    st.images[at].mips = []
++    st.images[at].first = 0
+ }
+ /// The bytes of a part, not premultiplied; empty when it is not all inside.
+ pub fn Store.image_pixels(st: Store, i: gfx.Image, x: i32, y: i32, w: i32, h: i32) -> Vec<u8> {
+@@ -137,7 +202,7 @@
+     if w > r.w - x || h > r.h - y { return o }
+     for b in y..(y + h) {
+         for a in x..(x + w) {
+-            let p = r.px[(b.to_i64() * r.w.to_i64() + a.to_i64()).to_u64()]
++            let p = std.bytes.load_u32_le(r.px, 4 * (b.to_i64() * r.w.to_i64() + a.to_i64()).to_u64())
+             if r.alpha == PREMULTIPLIED { p = unpremul(p) }
+             for k in 0..4u32 { o.push((p >> (8 * k)).to_u8()) }
+         }
+@@ -178,15 +243,18 @@
+     st.images[at].mips = move o
+ }
+ /// A box of two pixels, or of three with the middle one twice where the size is odd.
+-priv fn halve(px: [u32], w: i32, h: i32) -> Mip {
++priv fn halve(px: [u8], w: i32, h: i32) -> Mip {
+     let nw = imax(1, w >> 1)
+     let nh = imax(1, h >> 1)
+-    let o: Vec<u32> = Vec.with_capacity(nw.to_u64() * nh.to_u64())
+     let stride = w.to_u64()
++    let o: Vec<u8> = Vec.zeroed_u8(nw.to_u64() * nh.to_u64() * 4)
+     if w > 1 && h > 1 && w & 1 == 0 && h & 1 == 0 {
+         let row = nw.to_u64()
+-        o = Vec.filled(row * nh.to_u64(), 0u32)
+-        for y in 0..nh.to_u64() { halve_row(px[2 * y * stride..(2 * y + 1) * stride], px[(2 * y + 1) * stride..(2 * y + 2) * stride], mut o.slice_mut(y * row, (y + 1) * row)) }
++        for y in 0..nh.to_u64() {
++            let line = 2 * y * stride * 4
++            let next = line + stride * 4
++            halve_row(px[line..line + stride * 4], px[next..next + stride * 4], mut o.slice_mut(y * row * 4, (y + 1) * row * 4))
++        }
+         return Mip { w: nw, h: nh, px: move o }
+     }
+     // How far the weights of a side reach, and by how many bits they grow
+@@ -203,13 +271,13 @@
+                 let k = at + j * stride
+                 let kj: u32 = if down == 3 && j == 1 { 1 } else { 0 }
+                 for q in 0..across {
+-                    let p = px[k + q]
++                    let p = std.bytes.load_u32_le(px, 4 * (k + q))
+                     let s = kj + (if across == 3 && q == 1 { 1u32 } else { 0 })
+                     even += (p & RB) << s
+                     odd += (p >> 8 & RB) << s
+                 }
+             }
+-            o.push((even >> bits & RB) | (odd >> bits & RB) << 8)
++            std.bytes.store_u32_le_slice(mut o, 4 * (y * nw.to_u64() + x), (even >> bits & RB) | (odd >> bits & RB) << 8)
+         }
+     }
+     Mip { w: nw, h: nh, px: move o }
+@@ -217,16 +285,17 @@
+ 
+ /// Two rows, eight pixels out of them at a time.
+ @overflow(wrap)
+-priv fn halve_row(a: [u32], b: [u32], mut o: [u32]) {
+-    let n = std.num.min(o.len(), std.num.min(a.len(), b.len()) / 2)
++priv fn halve_row(a: [u8], b: [u8], mut o: [u8]) {
++    let n = std.num.min(o.len() / 4, std.num.min(a.len(), b.len()) / 8)
+     let x: u64 = 0
+     while x + 8 <= n {
+         let k = 2 * x
+-        halve16(std.simd.u32x8.load_slice(a, k), std.simd.u32x8.load_slice(a, k + 8), std.simd.u32x8.load_slice(b, k), std.simd.u32x8.load_slice(b, k + 8)).store_slice(mut o, x)
++        halve16(std.simd.u32x8.load(a, 4 * k), std.simd.u32x8.load(a, 4 * (k + 8)), std.simd.u32x8.load(b, 4 * k), std.simd.u32x8.load(b, 4 * (k + 8))).store(mut o, 4 * x)
+         x += 8
+     }
+     while x < n {
+-        o[x] = halve4(a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1])
++        let v = halve4(std.bytes.load_u32_le(a, 4 * (2 * x)), std.bytes.load_u32_le(a, 4 * (2 * x + 1)), std.bytes.load_u32_le(b, 4 * (2 * x)), std.bytes.load_u32_le(b, 4 * (2 * x + 1)))
++        std.bytes.store_u32_le_slice(mut o, 4 * x, v)
+         x += 1
+     }
+ }
+@@ -259,23 +328,47 @@
+ pub fn half_of(px: [u8], w: i32, h: i32) -> Option<Mip> {
+     if w < 2 || h < 2 || w & 1 != 0 || h & 1 != 0 || px.len() / 4 < w.to_u64() * h.to_u64() { return .None }
+     let (row, line) = ((w / 2).to_u64(), w.to_u64() * 4)
+-    let o: Vec<u32> = Vec.filled(row * (h / 2).to_u64(), 0u32)
+-    for y in 0..(h / 2).to_u64() { halve_bytes(px[2 * y * line..(2 * y + 1) * line], px[(2 * y + 1) * line..(2 * y + 2) * line], mut o.slice_mut(y * row, (y + 1) * row)) }
++    let o: Vec<u8> = Vec.zeroed_u8(row * (h / 2).to_u64() * 4)
++    for y in 0..(h / 2).to_u64() { halve_bytes(px[2 * y * line..(2 * y + 1) * line], px[(2 * y + 1) * line..(2 * y + 2) * line], mut o.slice_mut(y * row * 4, (y + 1) * row * 4)) }
+     .Some(Mip { w: w / 2, h: h / 2, px: move o })
+ }
+ @overflow(wrap)
+-priv fn halve_bytes(a: [u8], b: [u8], mut o: [u32]) {
+-    let n = std.num.min(o.len(), std.num.min(a.len(), b.len()) / 8)
++priv fn halve_bytes(a: [u8], b: [u8], mut o: [u8]) {
++    let n = std.num.min(o.len() / 4, std.num.min(a.len(), b.len()) / 8)
+     let x: u64 = 0
+     while x + 8 <= n {
+         let k = 8 * x
+-        halve16(std.simd.u32x8.load(a, k), std.simd.u32x8.load(a, k + 32), std.simd.u32x8.load(b, k), std.simd.u32x8.load(b, k + 32)).store_slice(mut o, x)
++        halve16(std.simd.u32x8.load(a, k), std.simd.u32x8.load(a, k + 32), std.simd.u32x8.load(b, k), std.simd.u32x8.load(b, k + 32)).store(mut o, 4 * x)
+         x += 8
+     }
+     while x < n {
+-        o[x] = halve4(std.bytes.load_u32_le(a, 8 * x), std.bytes.load_u32_le(a, 8 * x + 4), std.bytes.load_u32_le(b, 8 * x), std.bytes.load_u32_le(b, 8 * x + 4))
++        let v = halve4(std.bytes.load_u32_le(a, 8 * x), std.bytes.load_u32_le(a, 8 * x + 4), std.bytes.load_u32_le(b, 8 * x), std.bytes.load_u32_le(b, 8 * x + 4))
++        std.bytes.store_u32_le_slice(mut o, 4 * x, v)
+         x += 1
+     }
++}
++
++/// Pixels from which on a JPEG is unpacked at a part of its size when no more is needed.
++priv const LARGE_PHOTO: u64 = 25_000_000
++/// `p` halved `first` times, from its file. `w` and `h` are its own size.
++pub fn unpack_photo(p: pix.Photo, w: i32, h: i32, first: u32) -> Option<Mip> {
++    let part: u32 = if w.to_u64() * h.to_u64() > LARGE_PHOTO && p.is_scalable() { std.num.min(first, 3) } else { 0 }
++    let .Some(px) = p.pixels(8 >> part) else { return .None }
++    let (pw, ph) = (px.w.to_u64(), px.h.to_u64())
++    let m = size_of(w, h, part)
++    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
++    if pw < mw || ph < mh { return .None }
++    let bytes = px.into_premultiplied_bytes()
++    if part < first && pw == mw {
++        if half_of(bytes, m.w, m.h) is .Some(half) { return .Some(smaller(move half, first - part - 1)) }
++    }
++    m.px = bytes
++    if pw > mw {
++        // An odd last column has a pixel of its own in a JPEG
++        for y in 1..mh { for x in 0..mw { let v = std.bytes.load_u32_le(m.px, 4 * (y * pw + x)); std.bytes.store_u32_le_slice(mut m.px, 4 * (y * mw + x), v) } }
++    }
++    m.px.truncate(mw * mh * 4)
++    .Some(smaller(move m, first - part))
+ }
+ 
+ /// An image as the source of colour: which part, how it goes on beyond it, and how it is read.
+@@ -308,9 +401,9 @@
+     x: i32 = 0
+     y: i32 = 0
+ }
+-priv fn level_px(st: Store, l: Level) -> [u32] from { st } {
++priv fn level_px(st: Store, l: Level) -> [u8] from { st } {
+     let r = st.images[l.image.to_u64() - 1]
+-    if l.mip == 0 { r.px[l.from..r.px.len()] } else { r.mips[l.mip.to_u64() - 1].px[0..r.mips[l.mip.to_u64() - 1].px.len()] }
++    if l.mip == 0 { r.px[4 * l.from..r.px.len()] } else { r.mips[l.mip.to_u64() - 1].px[0..r.mips[l.mip.to_u64() - 1].px.len()] }
+ }
+ /// An image as a shader, or no image when it is not there.
+ priv fn shader_look(st: Store, i0: gfx.Image, tile_x: i32, tile_y: i32, sampling: i32, local: gfx.Matrix) -> Look {
+@@ -397,34 +490,34 @@
+ }
+ /// A row of image over the ground, `a` of 255. `solid` when every pixel of it is opaque.
+ @overflow(wrap)
+-priv fn span_over(mut row: [u32], src: [u32], a: u32, solid: bool) {
+-    let n = std.num.min(row.len(), src.len())
++priv fn span_over(mut row: [u32], src: [u8], a: u32, solid: bool) {
++    let n = std.num.min(row.len(), src.len() / 4)
+     if solid {
+         if a == 255 {
+-            for i in 0..n { row[i] = src[i] }
++            for i in 0..n { row[i] = std.bytes.load_u32_le(src, 4 * i) }
+             return
+         }
+         let k = a + 1
+-        for i in 0..n { row[i] = whole_mix(src[i], row[i], k) }
++        for i in 0..n { row[i] = whole_mix(std.bytes.load_u32_le(src, 4 * i), row[i], k) }
+         return
+     }
+     if a == 255 {
+         // Pictures are mostly opaque or nothing, eight at a time
+         let i: u64 = 0
+         while i + 8 <= n {
+-            let s = std.simd.u32x8.load_slice(src, i)
++            let s = std.simd.u32x8.load(src, 4 * i)
+             let clear = s < usplat(1)
+             let full = s >= usplat(4278190080)
+             if std.simd.boolx8.all(full) { std.simd.u32x8.store_slice(s, mut row, i) } else if !std.simd.boolx8.all(clear) {
+-                for j in i..(i + 8) { row[j] = over_px(src[j], row[j]) }
++                for j in i..(i + 8) { row[j] = over_px(std.bytes.load_u32_le(src, 4 * j), row[j]) }
+             }
+             i += 8
+         }
+         while i < n {
+-            row[i] = over_px(src[i], row[i])
++            row[i] = over_px(std.bytes.load_u32_le(src, 4 * i), row[i])
+             i += 1
+         }
+-    } else { for i in 0..n { row[i] = blend_px(src[i], row[i], a) } }
++    } else { for i in 0..n { row[i] = blend_px(std.bytes.load_u32_le(src, 4 * i), row[i], a) } }
+ }
+ @inline(always)
+ @overflow(wrap)
+@@ -440,7 +533,7 @@
+     for i in y..(y + h) {
+         let from = (i - l.y).to_u64() * l.stride + (x - l.x).to_u64()
+         let at = row_at(d, x, i)
+-        span_over(mut d.px.slice_mut(at, at + n), px[from..(from + n)], b.fade, b.solid)
++        span_over(mut d.px.slice_mut(at, at + n), px[4 * from..4 * (from + n)], b.fade, b.solid)
+     }
+ }
+ 
+@@ -561,7 +654,7 @@
+             let d = gfx.Rect { l: dx[x], t: dy[y], r: dx[x + 1], b: dy[y + 1] }
+             if s.r - s.l <= 1 && s.b - s.t <= 1 && s.l < w && s.t < h && is_whole(st, own) {
+                 // One pixel is one colour
+-                let v = st.images[own.id.to_u64() - 1].px[(s.t.to_i64() * w.to_i64() + s.l.to_i64()).to_u64()]
++                let v = std.bytes.load_u32_le(st.images[own.id.to_u64() - 1].px, 4 * (s.t.to_i64() * w.to_i64() + s.l.to_i64()).to_u64())
+                 if kind == PREMULTIPLIED { v = unpremul(v) }
+                 if v == 0 && p.blend == 3 { continue }
+                 let a = (v >> 24) * (to_byte(fpin(p.color.a, 0.0, 1.0)) + 1) >> 8
+--- a/pkg/ras/sample.blood
++++ b/pkg/ras/sample.blood
+@@ -93,14 +93,25 @@
+ /// The pixels at some places. An image has fewer than 2^32.
+ @inline(always)
+ @overflow(wrap)
+-priv fn wgather(px: [u32], l: Level, x: simd<u32, 8>, y: simd<u32, 8>) -> simd<u32, 8> { wpick(px, y * usplat(l.stride.to_u32()) + x) }
+-@inline(always)
+-priv fn wpick(px: [u32], at: simd<u32, 8>) -> simd<u32, 8> {
++priv fn wgather(px: [u8], l: Level, x: simd<u32, 8>, y: simd<u32, 8>) -> simd<u32, 8> { wpick(px, y * usplat(l.stride.to_u32()) + x) }
++@inline(always)
++priv fn px_at(px: [u8], i: u32) -> u32 { std.bytes.load_u32_le(px, 4 * i.to_u64()) }
++/// The eight pixels from `at` on, or as many as there are.
++@inline(always)
++priv fn load8_px(row: [u8], at: u64) -> simd<u32, 8> {
++    let n = row.len() / 4
++    if at + 8 <= n { return std.simd.u32x8.load(row, 4 * at) }
++    let q: [u32; 8] = [0; 8]
++    for i in at..n { q[i - at] = std.bytes.load_u32_le(row, 4 * i) }
++    std.simd.u32x8.from_array(q)
++}
++@inline(always)
++priv fn wpick(px: [u8], at: simd<u32, 8>) -> simd<u32, 8> {
+     let i = std.simd.u32x8.to_array(at)
+-    std.simd.u32x8.from_array([px[i[0]], px[i[1]], px[i[2]], px[i[3]], px[i[4]], px[i[5]], px[i[6]], px[i[7]]])
+-}
+-@inline(always)
+-priv fn wread(px: [u32], l: Level, x: Axis, y: Axis, decal: bool) -> simd<u32, 8> {
++    std.simd.u32x8.from_array([px_at(px, i[0]), px_at(px, i[1]), px_at(px, i[2]), px_at(px, i[3]), px_at(px, i[4]), px_at(px, i[5]), px_at(px, i[6]), px_at(px, i[7])])
++}
++@inline(always)
++priv fn wread(px: [u8], l: Level, x: Axis, y: Axis, decal: bool) -> simd<u32, 8> {
+     let p = wgather(px, l, x.at, y.at)
+     if decal { std.simd.u32x8.select(x.seen & y.seen, p, usplat(0)) } else { p }
+ }
+@@ -127,7 +138,7 @@
+ @inline(always)
+ priv fn wpoly(t: simd<f32, 8>, a: f32, b: f32, c: f32, d: f32) -> simd<f32, 8> { wmad(t, wmad(t, wmad(t, wsplat(d), wsplat(c)), wsplat(b)), wsplat(a)) }
+ 
+-priv fn wide_sample(mut w: Wide, s: Stage, px: [u32], l: Level, x: i32, y: i32, m: u64) {
++priv fn wide_sample(mut w: Wide, s: Stage, px: [u8], l: Level, x: i32, y: i32, m: u64) {
+     let snap = s.n & 2 != 0
+     let tx = (s.n >> 2 & 3).to_i32()
+     let ty = (s.n >> 4 & 3).to_i32()
+@@ -137,8 +148,9 @@
+     let decal = tx == gfx.TILE_DECAL || ty == gfx.TILE_DECAL
+     if s.op == S_LOAD {
+         let from = (y - l.y).to_u64() * l.stride + (x - l.x).to_u64()
+-        let row = px[from..(from + std.num.min((l.w - (x - l.x)).to_u64(), 8 * m))]
+-        for i in 0..m { wunpack(mut w, i, load8(row, 8 * i)) }
++        let count = std.num.min((l.w - (x - l.x)).to_u64(), 8 * m)
++        let row = px[4 * from..4 * (from + count)]
++        for i in 0..m { wunpack(mut w, i, load8_px(row, 8 * i)) }
+         return
+     }
+     if s.op == S_NEAR || s.op == S_NEAR_TILED {
+@@ -219,11 +231,12 @@
+ 
+ // In integers
+ 
+-priv fn thin_sample(mut t: Thin, s: Stage, px: [u32], l: Level, x: i32, y: i32, m: u64) {
++priv fn thin_sample(mut t: Thin, s: Stage, px: [u8], l: Level, x: i32, y: i32, m: u64) {
+     if s.op == S_LOAD {
+         let from = (y - l.y).to_u64() * l.stride + (x - l.x).to_u64()
+-        let row = px[from..(from + std.num.min((l.w - (x - l.x)).to_u64(), 16 * m))]
+-        for i in 0..m { tunpack(mut t, i, load8(row, 16 * i), load8(row, 16 * i + 8)) }
++        let count = std.num.min((l.w - (x - l.x)).to_u64(), 16 * m)
++        let row = px[4 * from..4 * (from + count)]
++        for i in 0..m { tunpack(mut t, i, load8_px(row, 16 * i), load8_px(row, 16 * i + 8)) }
+         return
+     }
+     // Without a turn all of the block is in one row, or between two
+@@ -255,9 +268,9 @@
+     for i in 0..m { tput(mut t, i, tfour(px, l, t.x[2 * i], t.y[2 * i]), tfour(px, l, t.x[2 * i + 1], t.y[2 * i + 1])) }
+ }
+ @inline(always)
+-priv fn row_of(px: [u32], l: Level, y: u32) -> [u32] from { px } {
++priv fn row_of(px: [u8], l: Level, y: u32) -> [u8] from { px } {
+     let from = y.to_u64() * l.stride
+-    px[from..(from + l.w.to_u64())]
++    px[4 * from..4 * (from + l.w.to_u64())]
+ }
+ @inline(always)
+ priv fn tput(mut t: Thin, i: u64, a: [simd<u32, 8>; 4], b: [simd<u32, 8>; 4]) {
+@@ -274,7 +287,7 @@
+     t.a[i] = tbyte(a, b, 24)
+ }
+ @inline(always)
+-priv fn tread(px: [u32], l: Level, x: simd<f32, 8>, y: simd<f32, 8>, tx: i32, ty: i32, snap: bool) -> simd<u32, 8> {
++priv fn tread(px: [u8], l: Level, x: simd<f32, 8>, y: simd<f32, 8>, tx: i32, ty: i32, snap: bool) -> simd<u32, 8> {
+     let w = l.w.to_f32()
+     let h = l.h.to_f32()
+     let p = wgather(px, l, wtrunc(winside(x, w, snap)), wtrunc(winside(y, h, snap)))
+@@ -309,7 +322,7 @@
+     std.simd.u32x8.from_array([v[0].to_u32(), v[1].to_u32(), v[2].to_u32(), v[3].to_u32(), v[4].to_u32(), v[5].to_u32(), v[6].to_u32(), v[7].to_u32()])
+ }
+ @inline(always)
+-priv fn tfour(px: [u32], l: Level, x: simd<f32, 8>, y: simd<f32, 8>) -> [simd<u32, 8>; 4] {
++priv fn tfour(px: [u8], l: Level, x: simd<f32, 8>, y: simd<f32, 8>) -> [simd<u32, 8>; 4] {
+     let u = tpair(x, l.w)
+     let v = tpair(y, l.h)
+     tsmooth(wgather(px, l, u.a, v.a), wgather(px, l, u.b, v.a), wgather(px, l, u.a, v.b), wgather(px, l, u.b, v.b), u.part, v.part)
+@@ -370,7 +383,7 @@
+ }
+ /// Whether what was there made no difference.
+ @overflow(wrap)
+-priv fn near_row(px: [u32], mut row: [u32], x: i32, sx: f32, tx: f32, n: f32, snap: bool, over_all: bool) -> bool {
++priv fn near_row(px: [u8], mut row: [u32], x: i32, sx: f32, tx: f32, n: f32, snap: bool, over_all: bool) -> bool {
+     let step = std.simd.f32x8.from_array([0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5])
+     let hidden = true
+     let at: u64 = 0
+--- a/pkg/ras/soften.blood
++++ b/pkg/ras/soften.blood
+@@ -67,13 +67,17 @@
+ /// One pixel of each of eight lines, or of as many as there are.
+ @inline(always)
+ @overflow(wrap)
+-priv fn pick_across(px: [u32], at: u64, next: u64, many: u64) -> simd<u32, 8> {
+-    if next == 1 && many == 8 { return std.simd.u32x8.load_slice(px, at) }
++priv fn pick_across(px: [u8], at: u64, next: u64, many: u64) -> simd<u32, 8> {
++    if next == 1 && many == 8 { return std.simd.u32x8.load(px, 4 * at) }
+     if many == 8 {
+-        return std.simd.u32x8.from_array([px[at], px[at + next], px[at + 2 * next], px[at + 3 * next], px[at + 4 * next], px[at + 5 * next], px[at + 6 * next], px[at + 7 * next]])
++        return std.simd.u32x8.from_array([
++            std.bytes.load_u32_le(px, 4 * at), std.bytes.load_u32_le(px, 4 * (at + next)), std.bytes.load_u32_le(px, 4 * (at + 2 * next)),
++            std.bytes.load_u32_le(px, 4 * (at + 3 * next)), std.bytes.load_u32_le(px, 4 * (at + 4 * next)), std.bytes.load_u32_le(px, 4 * (at + 5 * next)),
++            std.bytes.load_u32_le(px, 4 * (at + 6 * next)), std.bytes.load_u32_le(px, 4 * (at + 7 * next)),
++        ])
+     }
+     let q: [u32; 8] = [0; 8]
+-    for j in 0..many { q[j] = px[at + j * next] }
++    for j in 0..many { q[j] = std.bytes.load_u32_le(px, 4 * (at + j * next)) }
+     std.simd.u32x8.from_array(q)
+ }
+ @inline(always)
+@@ -95,7 +99,7 @@
+ /// `n` pixels of some lines, the first of which lies `lead` pixels before the first of the `m` that come
+ /// out. What lies before and after is nothing.
+ @overflow(wrap)
+-priv fn box_weft(src: [u32], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan, mut ring: Vec<Four>) {
++priv fn box_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan, mut ring: Vec<Four>) {
+     let e0 = p.box.n
+     let e1 = 2 * p.box.n
+     let e2 = e1 + p.box.last
+@@ -138,7 +142,7 @@
+ }
+ /// The same with a Gaussian.
+ @overflow(wrap)
+-priv fn gauss_weft(src: [u32], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan) {
++priv fn gauss_weft(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, many: u64, p: SidePlan) {
+     let g = p.gauss.view_of()
+     let w = g.len().to_i32()
+     for i in 0..m {
+@@ -161,7 +165,7 @@
+ }
+ @inline(always)
+ priv fn wtop(v: simd<f32, 8>) -> simd<u32, 8> { wtrunc(wmin(wmax(v * wsplat(255.0) + wsplat(0.5), wsplat(0.0)), wsplat(255.0))) }
+-priv fn soft_lines(src: [u32], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, lines: i32, p: SidePlan) {
++priv fn soft_lines(src: [u8], a: Weft, n: i32, lead: i32, mut dst: [u32], b: Weft, m: i32, lines: i32, p: SidePlan) {
+     let ring: Vec<Four> = []
+     let i: u64 = 0
+     let all = imax(lines, 0).to_u64()
+@@ -203,7 +207,8 @@
+     }
+     if across && down {
+         let e = take_bitmap(mut f.tool.spare, o.w, out.height())
+-        soft_lines(o.px, Weft { at: 0, step: stride, next: 1 }, o.h, up, mut e.px, Weft { at: 0, step: stride, next: 1 }, e.h, o.w, side_plan(sigma.y))
++        let mid = words_to_bytes(o.px.view_of())
++        soft_lines(mid, Weft { at: 0, step: stride, next: 1 }, o.h, up, mut e.px, Weft { at: 0, step: stride, next: 1 }, e.h, o.w, side_plan(sigma.y))
+         give_back(mut f.tool.spare, mut o.px)
+         // Skia blurs in place, below rows that are left over; nobody looks at them
+         o = move e
+--- a/pkg/ras/layer.blood
++++ b/pkg/ras/layer.blood
+@@ -268,10 +268,9 @@
+         let w = o.dev.w
+         let h = o.dev.h
+         let part = useful(gfx.IRect { l: 0, t: 0, r: w, b: h }, d, gfx.TILE_CLAMP)
+-        // The pixels are lent to the workshop
+-        let px: Vec<u32> = []
+-        std.mem.swap(mut px, mut o.dev.px)
+-        let img = f.st.image_of(w, h, PREMULTIPLIED, move px)
++        // A byte copy goes to the workshop; the layer keeps its pixels
++        let bytes = words_to_bytes(o.dev.px.view_of())
++        let img = f.st.image_of_bytes(w, h, PREMULTIPLIED, move bytes)
+         let to = map_box(m, part)
+         if hollow(part) {} else if m.is_scale_translate() && to.width() == part.width() && to.height() == part.height() {
+             let s = shot_at(img, part, to.l, to.t, E_UNKNOWN)
+@@ -283,7 +282,6 @@
+         }
+         t.want = map_box(map.back, out)
+         put_filtered(mut c, mut f, st, k, g, t, gfx.Paint.fill(gfx.BLACK))
+-        std.mem.swap(mut o.dev.px, mut f.st.images[img.id.to_u64() - 1].px)
+     } else {
+         t.want = map_box(map.back, out)
+         put_filtered(mut c, mut f, st, k, g, t, gfx.Paint.fill(gfx.BLACK))
+@@ -317,10 +315,10 @@
+         let g = graph_of(mut f.tool, st, o.filter)
+         let w = o.dev.w
+         let h = o.dev.h
+-        let px: Vec<u32> = []
+-        std.mem.swap(mut px, mut o.dev.px)
++        let bytes = words_to_bytes(o.dev.px.view_of())
++        o.dev.px = []
+         let all = gfx.IRect { l: 0, t: 0, r: w, b: h }
+-        let img = f.st.image_of(w, h, PREMULTIPLIED, move px)
++        let img = f.st.image_of_bytes(w, h, PREMULTIPLIED, move bytes)
+         let map = Mapping { m: concat44(to_layer, c.world), out: concat44(c.to_dev, from_layer), back: concat44(to_layer, c.from_dev) }
+         let s = shaved(f.st, shot_at(img, all, 0, 0, E_UNKNOWN))
+         s.edge = E_CLEAR
+@@ -333,13 +331,12 @@
+     std.mem.swap(mut work, mut c.work)
+     let w = o.dev.w
+     let h = o.dev.h
+-    let px: Vec<u32> = []
+-    std.mem.swap(mut px, mut o.dev.px)
+-    let i = work.image_of(w, h, PREMULTIPLIED, move px)
++    let bytes = words_to_bytes(o.dev.px.view_of())
++    o.dev.px = []
++    let i = work.image_of_bytes(w, h, PREMULTIPLIED, move bytes)
+     // Off a whole number by a rounding error when a layer below is turned, and then the edge is soft
+     let m = concat44(c.to_dev, from_layer)
+     draw_bitmap(mut c, Look { image: i, part: gfx.IRect { l: 0, t: 0, r: w, b: h }, sampling: gfx.NEAREST }, m, o.paint, work)
+-    give_back(mut c.spare, mut work.images[i.id.to_u64() - 1].px)
+     work.images.clear()
+     std.mem.swap(mut work, mut c.work)
+ }
+--- a/pkg/ras/shot.blood
++++ b/pkg/ras/shot.blood
+@@ -54,7 +54,6 @@
+ priv fn new_fx() -> Fx { Fx { st: Store.new(), tints: [], tool: Canvas.new(0, 0) } }
+ /// Gives the memory of all pictures to the next filter.
+ priv fn sweep(mut f: Fx) {
+-    for i in 0..f.st.images.len() { give_back(mut f.tool.spare, mut f.st.images[i].px) }
+     f.st.images.clear()
+     f.tints.clear()
+ }
+@@ -233,7 +232,7 @@
+     if o.is_empty() || spent(f.tool.blit) { return false }
+     // With all the pictures of this filter there are
+     let all_px = area_of(o.width(), o.height())
+-    for i in f.st.images { all_px += i.px.len().to_i64() }
++    for i in f.st.images { all_px += i.px.len().to_i64() / 4 }
+     if all_px > 268435456 { return false }
+     charge(mut f.tool.blit, area_of(o.width(), o.height()), 1)
+     let all = size_box(o)
+--- a/pkg/ras/graph.blood
++++ b/pkg/ras/graph.blood
+@@ -458,7 +458,7 @@
+                 continue
+             }
+             let at = made[i].to_u64() - 1
+-            give_back(mut f.tool.spare, mut f.st.images[at].px)
++            f.st.images[at].px = []
+             f.st.images[at].mips.clear()
+             let _ = made.swap_remove(i) ?? 0
+         }
+--- a/pkg/ras/play.blood
++++ b/pkg/ras/play.blood
+@@ -43,6 +43,62 @@
+         i = p.next(i + 1, seen)
+     }
+     c.restore_to(n, st)
++}
++/// The same, decoding each large photo just before the operation that uses it and dropping it after.
++pub fn Canvas.draw_picture_lazy(mut c: Canvas, p: gfx.Picture, mut st: Store) {
++    if p.is_none() || c.blit.rc.box.is_empty() { return }
++    let n = c.save()
++    let base = c.world
++    let seen = gfx.Rect { l: -3.4e38, t: -3.4e38, r: 3.4e38, b: 3.4e38 }
++    if base.invert() is .Some(back) {
++        let grow = gfx.Matrix { tx: 0.0, ty: 0.0, ..back }.map_rect(gfx.Rect { l: -2.0, t: -2.0, r: 2.0, b: 2.0 })
++        let b = c.clip_bounds()
++        seen = gfx.Rect { l: b.l + grow.l, t: b.t + grow.t, r: b.r + grow.r, b: b.b + grow.b }
++    }
++    let paler = Paler { op: 0, a: 0 }
++    let gone: u64 = 0
++    let i = p.next(0, seen)
++    while i < p.ops.len() {
++        charge(mut c.blit, 50, 1)
++        if spent(c.blit) { break }
++        let o = p.ops[i]
++        let skip = o is .Restore && i == gone && gone != 0
++        if o is .Layer { layer, end } {
++            if paler_of(p, i, layer.to_u64(), end.to_u64()) is .Some(k) { paler = k; gone = end.to_u64(); skip = true }
++        }
++        if !skip {
++            ensure_op(mut st, p, o)
++            if paint_no(p, o) is .Some(k) {
++                if paler.op == i && i != 0 {
++                    let q = p.paints[k.to_u64()].clone()
++                    let a = 128 + byte_of(q.color.a) * paler.a
++                    q.color.a = ((a + (a >> 8)) >> 8).to_f32() * (1.0 / 255.0)
++                    play_op(mut c, p, o, q, base, st)
++                } else { play_op(mut c, p, o, p.paints[k.to_u64()], base, st) }
++            } else { play_op(mut c, p, o, gfx.Paint.fill(gfx.BLACK), base, st) }
++            st.release_lazy_photos()
++        }
++        i = p.next(i + 1, seen)
++    }
++    c.restore_to(n, st)
++}
++priv fn ensure_op(mut st: Store, p: gfx.Picture, o: gfx.Op) {
++    match o {
++        .Image { image, paint } => {
++            st.ensure_image(p.images[image.to_u64()].image)
++            ensure_paint(mut st, p.paints[paint.to_u64()])
++        }
++        .Paint(paint) => ensure_paint(mut st, p.paints[paint.to_u64()])
++        .Rect { paint, .. } | .RRect { paint, .. } | .Between { paint, .. } | .Oval { paint, .. } | .Line { paint, .. } | .Points { paint, .. } | .Path { paint, .. } | .Glyphs { paint, .. } => ensure_paint(mut st, p.paints[paint.to_u64()]),
++        .Layer { layer, .. } => ensure_paint(mut st, p.paints[p.layers[layer.to_u64()].paint.to_u64()]),
++        _ => {}
++    }
++}
++priv fn ensure_paint(mut st: Store, q: gfx.Paint) {
++    match q.shader {
++        .Image { image, .. } => st.ensure_image(image),
++        _ => {}
++    }
+ }
+ /// Which operation's paint a layer's opacity goes to, and how much of it there is.
+ @derive(Copy)
+--- a/pkg/ras/package.blood
++++ b/pkg/ras/package.blood
+@@ -3,5 +3,5 @@
+     name: "ras"
+     caps: []
+     test_caps: [.Fs]
+-    deps: [ Dep { name: "gfx" }, Dep { name: "image", source: .Blood }, Dep { name: "ot" } ]
++    deps: [ Dep { name: "gfx" }, Dep { name: "image", source: .Blood }, Dep { name: "ot" }, Dep { name: "pix" } ]
+ }
+--- a/pkg/shot/shot.blood
++++ b/pkg/shot/shot.blood
+@@ -135,7 +135,13 @@
+                 if from.is_none() { continue }
+                 let photo = from.photo()
+                 if photo.is_none() {
+-                    o.store.give_image(image, from.is_opaque(), 0, [ras.Mip { w: image.w, h: image.h, px: from.words() }], smaller)
++                    let words = from.words()
++                    o.store.give_image(image, from.is_opaque(), 0, [ras.Mip { w: image.w, h: image.h, px: ras.words_to_bytes(words.view_of()) }], smaller)
++                    continue
++                }
++                if image.w.to_u64() * image.h.to_u64() * 4 > ALBUM_ROOM {
++                    // Too large for the album: decode it for one drawing operation at a time
++                    o.store.give_lazy_photo(image, from.is_opaque(), first, photo, smaller)
+                     continue
+                 }
+                 let have = with_rasters({ mut r => r.album.take(photo, first) })
+@@ -155,7 +161,7 @@
+     c.swap_cache(mut o.cache)
+     c.set_matrix(m)
+     if clip is .Some(r) { c.clip_rect(r, false, false) }
+-    c.draw_picture(p, o.store)
++    c.draw_picture_lazy(p, mut o.store)
+     c.swap_cache(mut o.cache)
+     if !photos.is_empty() {
+         let now = std.perf.now_ns()
+--- a/pkg/shot/album.blood
++++ b/pkg/shot/album.blood
+@@ -38,7 +38,7 @@
+ /// Of one photo only the largest stays.
+ fn Album.give(mut a: Album, p: pix.Photo, first: u32, move sizes: Vec<ras.Mip>, now: u64) {
+     let bytes: u64 = 0
+-    for m in sizes { bytes += m.px.len() * 4 }
++    for m in sizes { bytes += m.px.len() }
+     if bytes == 0 || bytes > ALBUM_ROOM { return }
+     for k in 0..a.pages.len() {
+         if a.pages[k].photo != p { continue }
+@@ -108,22 +108,4 @@
+ }
+ 
+ /// `p` halved `first` times, from its file. `w` and `h` are its own size.
+-fn unpacked_photo(p: pix.Photo, w: i32, h: i32, first: u32) -> Option<ras.Mip> {
+-    let part: u32 = if w.to_u64() * h.to_u64() > LARGE_PHOTO && p.is_scalable() { std.num.min(first, 3) } else { 0 }
+-    let .Some(px) = p.pixels(8 >> part) else { return .None }
+-    let (pw, ph) = (px.w.to_u64(), px.h.to_u64())
+-    let m = ras.size_of(w, h, part)
+-    let (mw, mh) = (m.w.to_u64(), m.h.to_u64())
+-    if pw < mw || ph < mh { return .None }
+-    if part < first && px.opaque && pw == mw {
+-        // Without all of it as words, which are as many bytes again
+-        if ras.half_of(px.rgba, m.w, m.h) is .Some(half) { return .Some(ras.smaller(move half, first - part - 1)) }
+-    }
+-    m.px = px.into_words()
+-    if pw > mw {
+-        // An odd last column has a pixel of its own in a JPEG
+-        for y in 1..mh { for x in 0..mw { m.px[y * mw + x] = m.px[y * pw + x] } }
+-    }
+-    m.px.truncate(mw * mh)
+-    .Some(ras.smaller(move m, first - part))
+-}
++fn unpacked_photo(p: pix.Photo, w: i32, h: i32, first: u32) -> Option<ras.Mip> { ras.unpack_photo(p, w, h, first) }
+--- a/pkg/pix/words.blood
++++ b/pkg/pix/words.blood
+@@ -30,6 +30,19 @@
+     }
+     px
+ }
++/// The same bytes, premultiplied in place, red in the low byte. No second buffer.
++@overflow(wrap)
++pub fn Pixels.into_premultiplied_bytes(move p: Pixels) -> Vec<u8> {
++    let opaque = p.opaque
++    let px = move p.rgba
++    if !opaque {
++        for i in 0..px.len() / 4 {
++            let c = std.bytes.load_u32_le(px, 4 * i)
++            if c < 0xff00_0000 { std.bytes.store_u32_le_slice(mut px, 4 * i, times_alpha(c)) }
++        }
++    }
++    px
++}
+ /// Red in the low byte, premultiplied.
+ @overflow(wrap)
+ pub fn Pixels.into_words(move p: Pixels) -> Vec<u32> {
+--- a/pkg/sk/image.blood
++++ b/pkg/sk/image.blood
+@@ -19,6 +19,11 @@
+ pub fn Image.from_file(bytes: [u8], way: u32) -> Image needs { Lib } { image_of(pix.Photo.from_file(bytes.to_vec(), way), true) }
+ /// Takes over the reference to `p`, which is unpacked when it is drawn.
+ pub fn Image.from_photo(p: pix.Photo) -> Image needs { Lib } { image_of(p, true) }
++/// Takes over pixels that are already in memory, without copying them.
++pub fn Image.from_pixels(move p: pix.Pixels) -> Image needs { Lib } {
++    if p.w == 0 || p.h == 0 { return NO_IMAGE }
++    image_of(pix.Photo.from_pixels(move p), false)
++}
+ pub fn Image.from_rgba(w: i32, h: i32, premultiplied: bool, px: [u8]) -> Image needs { Lib } {
+     if w <= 0 || h <= 0 || px.len() < w.to_u64() * h.to_u64() * 4 { return NO_IMAGE }
+     if !premultiplied { return image_of(pix.Photo.from_pixels(pix.Pixels { w: w.to_u32(), h: h.to_u32(), rgba: px.to_vec(), opaque: false }), false) }
+--- a/pkg/doc/engine.blood
++++ b/pkg/doc/engine.blood
+@@ -69,9 +69,10 @@
+         return .Ok(e.keep(key, Raster { image: img, w: img.width().to_u32(), h: img.height().to_u32(), size: bytes.len(), used: e.tick }))
+     }
+     let .Some(p) = pix.decode(bytes, pix.How { upright }) else { return .Err(RasterError.NotImage) }
+-    let img = sk.Image.from_rgba(p.w.to_i32(), p.h.to_i32(), false, p.rgba)
++    let (pw, ph, size) = (p.w, p.h, p.rgba.len())
++    let img = sk.Image.from_pixels(move p)
+     if img.is_none() { return .Err(RasterError.NotImage) }
+-    .Ok(e.keep(key, Raster { image: img, w: p.w, h: p.h, size: p.rgba.len(), used: e.tick }))
++    .Ok(e.keep(key, Raster { image: img, w: pw, h: ph, size, used: e.tick }))
+ }
+ /// With a reference for the engine and one for the caller.
+ fn Engine.keep(mut e: Engine, move key: str, r: Raster) -> Raster needs { sk.Lib } {
+--- a/pkg/render/artboard.blood
++++ b/pkg/render/artboard.blood
+@@ -166,7 +166,7 @@
+ priv fn CardImage.of_photo(full: sk.Image, bytes: [u8]) -> CardImage needs { sk.Lib } {
+     if std.num.max(full.width(), full.height()) <= SMALL_EDGE { return CardImage { full: full } }
+     let .Some(p) = pix.decode_fitted(bytes, pix.How {}, SMALL_EDGE.to_u32()) else { return CardImage { full } }
+-    let small = sk.Image.from_rgba(p.w.to_i32(), p.h.to_i32(), false, p.rgba)
++    let small = sk.Image.from_pixels(move p)
+     CardImage { full, small: if small.is_none() { .None } else { .Some(small) } }
+ }
+ 
+@@ -405,7 +405,8 @@
+     let .Some(px) = pix.decode(bytes, pix.How { upright: true }) else {
+         fail RenderError.Decode { path: path.clone(), reason: "not a picture, or too large or too damaged" }
+     }
+-    let i = sk.Image.from_rgba(px.w.to_i32(), px.h.to_i32(), false, px.rgba)
+-    if i.is_none() { fail RenderError.Decode { path: path.clone(), reason: "cannot wrap ${px.w}x${px.h} RGBA pixels" } }
++    let (w, h) = (px.w, px.h)
++    let i = sk.Image.from_pixels(move px)
++    if i.is_none() { fail RenderError.Decode { path: path.clone(), reason: "cannot wrap ${w}x${h} RGBA pixels" } }
+     i
+ }
+--- a/pkg/app/previews.blood
++++ b/pkg/app/previews.blood
+@@ -82,7 +82,7 @@
+     let bytes = std.sys.Fs.read(p.png(record)) catch { _ => return .None }
+     // Decoded here, on the caller's thread, not by the first frame that draws it.
+     let .Some(p) = pix.decode(bytes, pix.How {}) else { return .None }
+-    let image = sk.Image.from_rgba(p.w.to_i32(), p.h.to_i32(), false, p.rgba)
++    let image = sk.Image.from_pixels(move p)
+     if image.is_none() { .None } else { .Some(image) }
+ }
+ 

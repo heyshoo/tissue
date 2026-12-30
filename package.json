@@ -1,0 +1,45 @@
+{
+  "name": "tissue",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A design canvas for you and your agents, in one Cloudflare Worker",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "node build.mjs --token && wrangler dev --ip 127.0.0.1",
+    "build": "node build.mjs",
+    "deploy": "node build.mjs && wrangler deploy",
+    "types": "wrangler types --include-runtime=false",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:real": "REAL=1 vitest run"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@types/node": "^24.19.5",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2",
+    "wrangler": "4.177.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "TISSUE_TOKEN": {
+        "description": "The password of your boards. You and your agents sign in with it. Make a long random one, 24 characters or more: `openssl rand -hex 24`. Keep it somewhere safe."
+      },
+      "PICTURES": {
+        "description": "A bucket for the pictures Tissue draws. All of them can be drawn again."
+      },
+      "IMAGES": {
+        "description": "A bucket for the images you upload."
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+--- a/pkg/doc/engine.blood
++++ b/pkg/doc/engine.blood
+@@ -79,7 +79,7 @@
+     e.images.insert(key, r)
+     e.image_bytes += r.size
+     r.image.retain()
+-    while e.image_bytes > MAX_IMAGE_BYTES && e.images.len() > 1 { e.evict_oldest() }
++    while e.image_bytes > MAX_IMAGE_BYTES && !e.images.is_empty() { e.evict_oldest() }
+     r
+ }
+ 

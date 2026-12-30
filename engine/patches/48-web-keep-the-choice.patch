@@ -1,0 +1,23 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index dcdb46a..ffdbb12 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -3407,6 +3407,8 @@
+     const cardId = state.edit.cardId;
+     if (!cardId) return;
+     state.edit.busy = true;
++    const chosenSelector = () => (state.edit.selectedEl ? state.edit.selectedEl.selector : null);
++    const chosenThen = chosenSelector();
+     try {
+       const asked = ++inspectsAsked;
+       const data = await apiPost("artboard.inspect", { cardId, limit: 400, styles: true });
+@@ -3414,7 +3416,8 @@
+       if (asked < inspectShown) return; // a later look at the page came back first
+       inspectShown = asked;
+       state.edit.inspect = data;
+-      if (keepSelector && Array.isArray(data.elements)) {
++      // What the person chose while this was on its way stays chosen, or the next change would go to the wrong element.
++      if (keepSelector && chosenSelector() === chosenThen && Array.isArray(data.elements)) {
+         state.edit.selectedEl =
+           data.elements.find((el) => el.selector === keepSelector) || null;
+       } else if (state.edit.selectedEl && Array.isArray(data.elements)) {

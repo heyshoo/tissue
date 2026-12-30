@@ -1,0 +1,128 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index d97c216..1d4a6c4 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -1285,6 +1285,7 @@
+   const SILENT_MS = 40000;
+   function connectSse() {
+     disconnectSse();
++    lastRead = null; // nobody says what is missed meanwhile
+     setConnStatus("reconnecting");
+     const url = onBoard(`/api/events?project=${encodeURIComponent(state.project)}`);
+     const es = new EventSource(url, { withCredentials: true });
+@@ -1306,6 +1307,7 @@
+ 
+     es.addEventListener("error", () => {
+       if (state.sse !== es) return;
++      lastRead = null;
+       setConnStatus("reconnecting");
+       // The browser retries a dropped stream by itself, but gives up for good when the server
+       // answers with an error (for example while the board cannot be read). Try again then.
+@@ -1346,6 +1348,7 @@
+       state.areas = Array.isArray(payload.areas) ? payload.areas : [];
+       // A snapshot is the board as saved: positions still waiting to be saved go back on top.
+       applyUnsavedTo(state.cards);
++      forgetOldSource();
+       if (state.loadError) {
+         state.loadError = null;
+       }
+@@ -1383,6 +1386,7 @@
+       const card = getCard(cardId);
+       if (card) {
+         if (revision) card.revision = revision;
++        forgetOldSource();
+         const node = state.cardDom.get(cardId);
+         const shown = node && node.querySelector(".artboard-img")?.dataset.currentUrl;
+         if (payload.look) {
+@@ -3370,7 +3374,10 @@
+       focusCard(cardId, { accountForInspector: true });
+     }
+ 
+-    if (!READ_ONLY) loadFonts();
++    if (!READ_ONLY) {
++      loadFonts();
++      readSource(card); // for the first change
++    }
+     await refreshActiveInspect(null);
+   }
+ 
+@@ -3729,6 +3736,9 @@
+   // While a change is on its way the person may go on to another element, or to none, and it stays so.
+   const choseOther = (el) => !state.edit.selectedEl || state.edit.selectedEl.selector !== el.selector;
+ 
++  // Of the last change, which may take several steps: the revisions they replaced, and the one there now.
++  const stepsOf = { cardId: null, old: new Set(), revision: null };
++
+   // Changes one element in its file and keeps the change for undo. `quiet` leaves looking at the
+   // page again to the caller; changes of one `step` are
+   // undone together, and `more` says that this is not its first. `source` is the file when the caller just read it, and `of` the
+@@ -3739,10 +3749,17 @@
+     const inspect = state.edit.cardId === cardId ? state.edit.inspect : null;
+     const body = Object.assign({ cardId, selector: el.selector }, patchFields);
+     try {
+-      const before = source || (await readSource(card));
+-      const revision = of || (more && card.revision) || (inspect && inspect.revision);
++      // News of an earlier step of this change may come late, and says a revision that the later steps have replaced.
++      const revisionNow = () => of || (more && (stepsOf.cardId === cardId && stepsOf.old.has(card.revision) ? stepsOf.revision : card.revision)) || (inspect && inspect.revision);
++      const before = source || rememberedSource(card, revisionNow()) || (await readSource(card));
++      const revision = revisionNow();
+       if (revision) body.revision = revision;
+       const out = await apiPost("artboard.patch", body);
++      if (!more || stepsOf.cardId !== cardId) stepsOf.old.clear();
++      stepsOf.cardId = cardId;
++      if (out.revision && out.previousRevision !== out.revision) stepsOf.old.add(out.previousRevision);
++      stepsOf.old.delete(out.revision);
++      if (out.revision) stepsOf.revision = out.revision;
+       showRevision(cardId, out.revision); // first, so that the picture does not wait for the file
+       const after = before && out.changed !== false ? await readSource(card) : null;
+       if (after && before.revision === out.previousRevision && after.revision === out.revision) {
+@@ -3766,6 +3783,7 @@
+       }
+       return out;
+     } catch (err) {
++      lastRead = null;
+       showToast(err.message || "Patch failed", { color: "var(--danger)" });
+       if (state.edit.cardId === cardId) await refreshActiveInspect(choseOther(el) ? null : el.selector);
+       return null;
+@@ -3892,7 +3910,8 @@
+       let notice = "";
+       let source = null;
+       if (isColour) {
+-        source = await readSource(card);
++        const { inspect } = state.edit;
++        source = (state.edit.cardId === cardId && rememberedSource(card, inspect && inspect.revision)) || (await readSource(card));
+         const own = await declaredFor(card, latest, source);
+         if (name === "color") {
+           // Text filled with a gradient shows its own colour only without this.
+@@ -5357,13 +5376,30 @@
+   // The page's source, or null when it cannot be read (a file outside the project's folder):
+   // it can still be edited then, but not undone.
+   async function readSource(card) {
++    const { project } = state;
++    const path = card.htmlPath;
+     try {
+-      return await apiPost("file.read", { path: card.htmlPath });
++      const source = await apiPost("file.read", { path });
++      if (state.project === project) lastRead = { project, path, source };
++      return source;
+     } catch (_) {
+       return null;
+     }
+   }
+ 
++  // The file as it was last read, so that a change need not wait for reading it again. A revision is the hash of the file, and the server
++  // refuses a change that names another one than the file has: so whoever sends `revision` with the change may take this for what is there.
++  // Nothing else may. `file.write` checks no revision, so who writes the whole file has to read it first.
++  let lastRead = null; // { project, path, source }
++  function rememberedSource(card, revision) {
++    const known = lastRead && lastRead.project === state.project && lastRead.path === card.htmlPath ? lastRead.source : null;
++    return known && revision && known.revision === revision ? known : null;
++  }
++  // After news of the board: gone when the design has another file by now, or is gone itself.
++  function forgetOldSource() {
++    if (lastRead && !state.cards.some((card) => card.htmlPath === lastRead.path && card.revision === lastRead.source.revision)) lastRead = null;
++  }
++
+   // Shows the picture of `revision` for a card whose file this page just changed.
+   function showRevision(cardId, revision) {
+     const card = getCard(cardId);

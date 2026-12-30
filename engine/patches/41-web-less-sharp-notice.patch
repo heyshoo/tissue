@@ -1,0 +1,46 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 7314ad3..075fff9 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -5007,12 +5007,14 @@
+       credentials: "same-origin",
+     });
+     if (!res.ok) throw new Error(`The picture could not be loaded (${res.status})`);
+-    return res.blob();
++    // Said when there was no room to draw it as large as asked: nobody sees that from the file.
++    const scale = Number(res.headers.get("x-canvas-scale"));
++    return { blob: await res.blob(), less: scale > 0 && scale < 2 ? `at ${scale}x instead of 2x, as this design is large or heavy to draw` : "" };
+   }
+ 
+   async function downloadPicture(card) {
+     try {
+-      const blob = await pictureOf(card);
++      const { blob, less } = await pictureOf(card);
+       const url = URL.createObjectURL(blob);
+       const link = document.createElement("a");
+       const own = card.kind === "image" ? (basename(card.image).match(PICTURE_FILE) || [])[1] : null;
+@@ -5022,6 +5024,7 @@
+       link.click();
+       link.remove();
+       setTimeout(() => URL.revokeObjectURL(url), 5000);
++      if (less) showToast(`Downloaded ${less}`, { color: "var(--warn)", duration: 9000 });
+     } catch (err) {
+       showToast(err.message || "Download failed", { color: "var(--danger)" });
+     }
+@@ -5032,9 +5035,14 @@
+       showToast("This browser cannot copy pictures", { color: "var(--warn)" });
+       return;
+     }
++    let less = "";
++    const picture = pictureOf(card).then((got) => {
++      ({ less } = got);
++      return got.blob;
++    });
+     navigator.clipboard
+-      .write([new ClipboardItem({ "image/png": pictureOf(card) })])
+-      .then(() => showToast("Copied as PNG"))
++      .write([new ClipboardItem({ "image/png": picture })])
++      .then(() => (less ? showToast(`Copied ${less}`, { color: "var(--warn)", duration: 9000 }) : showToast("Copied as PNG")))
+       .catch(() => showToast("The browser did not allow copying", { color: "var(--warn)" }));
+   }
+ 

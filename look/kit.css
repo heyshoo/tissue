@@ -1,0 +1,78 @@
+/* The new look: colours, and the parts that look/kit.js makes. All of it only under data-look="new". */
+@font-face { font-family: Onest; src: url("/look/onest.woff2") format("woff2"); font-weight: 400 800; font-display: swap }
+
+[data-look="new"] {
+  color-scheme: light; /* the browser's own controls follow the look, not the computer */
+  --lk-board: #dfe4e3; --lk-face: #fff; --lk-well: #eef1f0; --lk-ink: #17231f; --lk-soft: #40504a;
+  --lk-you: #2f62ea; --lk-on-you: #fff; --lk-ai: #f59e0b; --lk-on-ai: #2b1a00; --lk-bad: #c8321a; --lk-on-bad: #fff;
+  --lk-edge: rgba(120, 130, 126, .5);
+  --lk-lift: 0 1px 2px rgba(14, 30, 25, .12), 0 10px 30px rgba(14, 30, 25, .16);
+  --lk-ease: cubic-bezier(.22, 1, .36, 1);
+  /* The page's own names, so that its windows and menus follow. */
+  --font-ui: Onest, system-ui, sans-serif;
+  --canvas-bg: var(--lk-board); --surface: var(--lk-face); --surface-elevated: var(--lk-face); --border: color-mix(in srgb, var(--lk-soft) 22%, transparent);
+  --text: var(--lk-ink); --text-muted: var(--lk-soft); --accent: var(--lk-you); --accent-hover: var(--lk-you); --selection: var(--lk-you); --hover: var(--lk-you);
+  --selection-fill: color-mix(in srgb, var(--lk-you) 10%, transparent); --hud-bg: var(--lk-face); --hud-border: transparent; --danger: var(--lk-bad); --warn: var(--lk-ai);
+  --shadow-hud: var(--lk-lift); --shadow-modal: var(--lk-lift); --radius-pill: 20px;
+}
+[data-look="new"][data-theme="dark"] {
+  color-scheme: dark;
+  --lk-board: #26302d; --lk-face: #34403c; --lk-well: #26302d; --lk-ink: #f0f4f2; --lk-soft: #c0cbc6;
+  --lk-you: #7fa2ff; --lk-on-you: #0c1a3d; --lk-bad: #ff8a73; --lk-on-bad: #3a0d04;
+  --lk-lift: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .35);
+}
+[data-look="new"] body { font: 500 16px var(--font-ui) }
+
+[data-look="new"] #lk-bar { position: fixed; z-index: 40; left: 50%; bottom: calc(24px + var(--safe-bottom)); translate: -50% 0; max-width: calc(100vw - 24px); overflow: hidden; border-radius: 26px; background: var(--lk-face); box-shadow: var(--lk-lift); color: var(--lk-ink) }
+[data-look="new"] .lk-in { padding: 8px; width: max-content; max-width: 100% }
+[data-look="new"] .lk-in.is-wide { width: min(620px, calc(100vw - 24px)) }
+[data-look="new"] .lk-in.is-old { position: absolute; left: 50%; bottom: 0; translate: -50% 0; pointer-events: none }
+[data-look="new"] .lk-row { position: relative; isolation: isolate; display: flex; align-items: center; gap: 4px }
+[data-look="new"] .is-wide .lk-row { padding-bottom: 8px }
+[data-look="new"] .lk-space { flex: 1 }
+[data-look="new"] .lk-gap { width: 12px; flex: none }
+
+[data-look="new"] .lk-b { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none; min-width: 44px; height: 44px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--lk-soft); font: inherit; cursor: pointer; touch-action: manipulation; transition: color .16s, background-color .16s, scale .16s cubic-bezier(.2, .8, .2, 1) }
+[data-look="new"] :is(.lk-pop, .lk-pop *) { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--lk-soft) 35%, transparent) transparent }
+[data-look="new"] .lk-b.has-words { padding: 0 14px 0 10px; font-weight: 600 }
+[data-look="new"] .lk-b[aria-pressed="true"] { background: var(--lk-ink); color: var(--lk-face) }
+[data-look="new"] .lk-b[aria-expanded="true"] { background: var(--lk-well) }
+[data-look="new"] .lk-b[aria-disabled="true"] { opacity: .45; cursor: default }
+[data-look="new"] .lk-b:active:not([aria-disabled="true"]) { scale: .96 }
+[data-look="new"] .lk-b.is-danger { color: var(--lk-bad) }
+
+[data-look="new"] .lk-pop { position: fixed; z-index: 60; max-width: calc(100vw - 24px); padding: 10px; border-radius: 22px; background: var(--lk-face); box-shadow: var(--lk-lift); color: var(--lk-ink) }
+[data-look="new"] .lk-pop.is-going { pointer-events: none }
+[data-look="new"] .lk-menu { max-height: min(420px, calc(100vh - 190px)); overflow-y: auto; overscroll-behavior: contain }
+[data-look="new"] .lk-line { height: 1px; margin: 6px 14px; background: var(--border) }
+[data-look="new"] .lk-it { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 220px; height: 44px; padding: 0 14px; border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer }
+[data-look="new"] .lk-it svg { flex: none; color: var(--lk-soft) }
+[data-look="new"] .lk-it.is-danger, [data-look="new"] .lk-it.is-danger svg { color: var(--lk-bad) }
+[data-look="new"] .lk-it[aria-current="true"] { background: var(--lk-well) }
+[data-look="new"] .lk-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+[data-look="new"] .lk-it kbd { font: 500 14px var(--font-ui); color: var(--lk-soft) }
+@media (hover: hover) {
+  [data-look="new"] .lk-b:not([aria-pressed="true"]):not([aria-disabled="true"]):hover { background: var(--lk-well); color: var(--lk-ink) }
+  [data-look="new"] .lk-it:hover { background: var(--lk-well) }
+}
+
+[data-look="new"] #lk-tip { position: fixed; z-index: 90; left: 0; top: 0; translate: -50% 0; display: flex; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--lk-ink); color: var(--lk-face); font-size: 14px; font-weight: 600; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s }
+[data-look="new"] #lk-tip.is-shown { opacity: 1 }
+[data-look="new"] #lk-tip kbd { font: inherit; opacity: .7 }
+[data-look="new"] :is(.lk-b, .lk-it, .lk-pop button, #lk-bar button):focus-visible { outline: 2px solid var(--lk-you); outline-offset: 2px }
+/* In a pop-up the ring lies inside its row: outside it is cut off. As strong as the rule above, which has an id. */
+[data-look="new"] .lk-pop :is(.lk-it, button, #lk-bar button):focus-visible { outline-offset: -2px }
+[data-look="new"] .lk-pop:focus { outline: none }
+@media (prefers-reduced-motion: reduce) {
+  [data-look="new"] :is(.lk-b, .lk-it, .lk-ask, #lk-tip) { transition: none }
+}
+
+[data-look="new"] :is(#lk-left, #lk-right) { position: fixed; z-index: 40; top: calc(24px + var(--safe-top)); display: flex; align-items: center; gap: 10px; color: var(--lk-ink) }
+[data-look="new"] #lk-left { left: calc(24px + var(--safe-left)) }
+[data-look="new"] #lk-right { right: calc(24px + var(--safe-right)) }
+@media (max-width: 640px) {
+  [data-look="new"] :is(#lk-left, #lk-right) { top: calc(12px + var(--safe-top)); gap: 8px }
+  [data-look="new"] #lk-left { left: 12px }
+  [data-look="new"] #lk-right { right: 12px }
+  [data-look="new"] #lk-bar { bottom: calc(12px + var(--safe-bottom)) }
+}

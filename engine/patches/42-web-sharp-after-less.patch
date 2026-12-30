@@ -1,0 +1,18 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 075fff9..9077d54 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -1879,9 +1879,11 @@
+   // The scale of the tiles that a card needs now, 0 for none.
+   function tileScale(card, img) {
+     if (!Array.isArray(card.viewport)) return 0;
+-    // Where its memory is short the server has drawn that smaller than asked.
++    // Where its memory is short the server has drawn it smaller than asked. Then no larger picture comes, whatever its scale.
+     const largest = PICTURE_SCALES[PICTURE_SCALES.length - 1];
+-    const have = Number(img.dataset.scale) >= largest ? img.naturalWidth / card.viewport[0] : largest;
++    const asked = Number(img.dataset.scale);
++    const less = img.naturalWidth < Math.floor(card.viewport[0] * asked);
++    const have = asked >= largest || less ? img.naturalWidth / card.viewport[0] : largest;
+     const need = neededScale(card);
+     if (need <= have) return 0;
+     const key = artboardRenderUrl(card, "");

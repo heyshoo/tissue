@@ -1,0 +1,66 @@
+--- a/pkg/pix/pix.blood
++++ b/pkg/pix/pix.blood
+@@ -77,8 +77,10 @@
+     if h.w.to_u64() * h.h.to_u64() > MOST { return .None }
+     .Some(h)
+ }
+-/// Width and height of a JPEG or PNG, even when it is larger than MOST.
++/// Width and height of any picture this build knows, even when it is larger than MOST.
+ pub fn dimensions(d: [u8]) -> Option<(u32, u32)> {
++    let caps = image.Caps { max_pixels: 1 << 40, max_chunks: 1 << 20 }
++    if image.probe(d, caps) is .Some(h) { return .Some((h.w, h.h)) }
+     let .Some(h) = head_any(d) else { return .None }
+     .Some((h.w, h.h))
+ }
+--- a/pkg/doc/svg.blood
++++ b/pkg/doc/svg.blood
+@@ -9,8 +9,8 @@
+ }
+ 
+ /// Records an SVG at its natural size. Images in it load only from `data:` URLs.
+-pub fn record_svg(mut e: Engine, bytes: [u8], base: str) -> Option<SvgPicture> needs { sk.Lib } {
+-    let .Some(svg) = vg.open(bytes, base) else { return .None }
++pub fn record_svg(mut e: Engine, bytes: [u8], base: str) -> Result<SvgPicture, RasterError> needs { sk.Lib } {
++    let .Some(svg) = vg.open(bytes, base) else { return .Err(RasterError.NotImage) }
+     let n = vg.doc_size(svg)
+     // Without a size of its own an SVG is 300 by 150, as in browsers.
+     let (w, h) = (n.w, n.h)
+@@ -28,9 +28,13 @@
+     for link in svg_links(svg.tree, base) {
+         if assets.find(link).is_some() { continue }
+         let .Ok((_, data)) = decode_data_url(link) else { continue }
+-        if e.raster(data, true) is .Ok(r) {
+-            images.push(r.image)
+-            assets.add(vg.Asset { url: link.clone(), image: handles.image(r.image), w: r.w.to_f32(), h: r.h.to_f32(), ratio: r.w.to_f32() / r.h.to_f32() })
++        match e.raster(data, true) {
++            .Ok(r) => {
++                images.push(r.image)
++                assets.add(vg.Asset { url: link.clone(), image: handles.image(r.image), w: r.w.to_f32(), h: r.h.to_f32(), ratio: r.w.to_f32() / r.h.to_f32() })
++            }
++            .Err(.TooLarge { width, height }) => return .Err(RasterError.TooLarge { width, height }),
++            .Err(.NotImage) => {}
+         }
+     }
+     if has_foreign(svg.tree) { layout_foreign(mut svg, mut e.fonts, w, h) }
+@@ -39,5 +43,5 @@
+     vg.draw_doc(mut c, svg, 0.0, 0.0, w, h, mut e.fonts, assets, vg.Target {}, guests)
+     let picture = sk.Recorded.new(c.finish(), w, h, images)
+     free_images(images)
+-    .Some(SvgPicture { picture, size: [w.to_u32(), h.to_u32()] })
++    .Ok(SvgPicture { picture, size: [w.to_u32(), h.to_u32()] })
+ }
+--- a/pkg/render/artboard.blood
++++ b/pkg/render/artboard.blood
+@@ -381,8 +381,10 @@
+ }
+ 
+ fn ArtboardCache.decode_svg(mut c: ArtboardCache, path: str, bytes: [u8]) -> sk.Image needs { sk.Lib } fails { RenderError } {
+-    let .Some(picture) = doc.record_svg(mut c.engine, bytes, doc.url_of_path(path)) else {
+-        fail RenderError.Decode { path: path.clone(), reason: "not an SVG image" }
++    let picture = match doc.record_svg(mut c.engine, bytes, doc.url_of_path(path)) {
++        .Ok(p) => p,
++        .Err(.TooLarge { width, height }) => fail RenderError.Decode { path: path.clone(), reason: "picture ${width}x${height} has ${width * height} pixels, more than ${pix.MOST / 1_000_000} million (${pix.MOST})" },
++        .Err(.NotImage) => fail RenderError.Decode { path: path.clone(), reason: "not an SVG image" },
+     }
+     let longest = std.num.max(picture.size[0], picture.size[1]).to_f32()
+     let scale = std.f32.max(MIN_RASTER_SCALE, std.f32.min(SVG_RASTER_EDGE / longest, 64.0))

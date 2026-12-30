@@ -1,0 +1,197 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 1d4a6c4..0eb7e43 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -705,18 +705,19 @@
+     return parseResponse(res);
+   }
+ 
+-  async function apiPost(op, body, projectOverride, more = "") {
++  // `picture`, from `pictureWithChange`: the new picture is to come with the answer.
++  async function apiPost(op, body, projectOverride, more = "", picture = null) {
+     const proj = projectOverride !== undefined ? projectOverride : state.project;
+     const qs = proj ? `?project=${encodeURIComponent(proj)}` : "";
+     const writes = !READ_OPS.has(op);
+     try {
+-      const res = await fetch(onBoard(`/api/${op}${qs}${more}`), {
++      const res = await fetch(onBoard(`/api/${op}${qs}${more}${picture ? picture.ask : ""}`), {
+         method: "POST",
+         credentials: "same-origin",
+         headers: buildHeaders({ "Content-Type": "application/json" }),
+         body: JSON.stringify(body || {}),
+       });
+-      const data = await parseResponse(res);
++      const data = picture && res.ok && (res.headers.get("content-type") || "").startsWith(EDIT_PICTURE) ? await answerBeforePicture(res, picture) : await parseResponse(res);
+       if (writes) noteSaveSucceeded();
+       return data;
+     } catch (err) {
+@@ -726,6 +727,8 @@
+         noteSaveFailed(err);
+       }
+       throw err;
++    } finally {
++      if (picture && !picture.reads) pictureCame(picture);
+     }
+   }
+ 
+@@ -1780,7 +1783,7 @@
+     const photo = card.kind === "image";
+     const img = shownPicture(card);
+     const key = img && pictureKey(card);
+-    if (!key) return null;
++    if (!key || comingPictures.has(card.id)) return null;
+     const { left, top, right, bottom } = onScreen(card);
+     const [outX, outY] = besideScreen({ left, top, right, bottom }, screen);
+     if (outX > screen.width || outY > screen.height) return null; // more than one screen away
+@@ -1953,8 +1956,15 @@
+     next.fetchPriority = beside ? "low" : "high";
+     const stored = storedPicture(getCard(id), scale);
+     let held = false;
++    const checked = had || stored ? null : await checkEarly(id, key, scale, url, () => state.pictureJobs.get(id) === job);
++    if (state.pictureJobs.get(id) !== job) return; // stopped
++    if (checked === true) {
++      state.pictureJobs.delete(id);
++      askPictures();
++      return;
++    }
+     // One that was let go is still in the browser's cache. An <img> would have it ask the server whether that has changed, which the address says.
+-    const kept = !had && !stored && state.picturesHad.has(url) && (await fetch(url, { cache: "force-cache" }).then((res) => (res.ok ? res.blob() : null), () => null));
++    const kept = checked || (!had && !stored && state.picturesHad.has(url) && (await fetch(url, { cache: "force-cache" }).then((res) => (res.ok ? res.blob() : null), () => null)));
+     if (state.pictureJobs.get(id) !== job) return; // stopped
+     const keptAt = kept ? URL.createObjectURL(kept) : "";
+     const seen = () => isSeen(getCard(id));
+@@ -2129,6 +2139,116 @@
+     return true;
+   }
+ 
++  // The new picture of a design that this page changes comes with the answer to the change (worker/src/edit-picture.ts), so that nobody waits
++  // for one more way there and back. It is shown at once, but not taken for right: its key says so, and the page asks for the picture as
++  // ever, with the tag of this one. Mostly the server then says "the same", without any bytes. Whatever fails here, the page asks as ever.
++  const EDIT_PICTURE = "application/x-napkin-edit";
++  // From the change on. Until then the picture is not asked for as well. After that the server gives who asks the one it is drawing.
++  const EDIT_PICTURE_MS = 4000;
++  const comingPictures = new Map(); // card -> what `pictureWithChange` gave last
++
++  function pictureWithChange(cardId) {
++    const card = getCard(cardId);
++    if (!card || card.kind !== "artboard" || !isSeen(card) || !window.ReadableStream) return null;
++    const need = neededScale(card);
++    const scale = PICTURE_SCALES.find((s) => s >= need) || 2;
++    const coming = { cardId, scale, project: state.project, revision: null, reads: false, ask: `&picture=${encodeURIComponent(cardId)}&scale=${scale}` };
++    comingPictures.get(cardId)?.stop?.(); // nobody will show that one, and a browser has few connections
++    comingPictures.set(cardId, coming);
++    coming.timer = setTimeout(pictureCame, EDIT_PICTURE_MS, coming);
++    return coming;
++  }
++
++  // Or will not come any more, or not soon.
++  function pictureCame(coming) {
++    clearTimeout(coming.timer);
++    coming.stop?.();
++    if (comingPictures.get(coming.cardId) !== coming) return;
++    comingPictures.delete(coming.cardId);
++    askPictures();
++  }
++
++  // The answer, as soon as it is there. The picture may still be drawn then, and nobody waits for it here.
++  async function answerBeforePicture(res, coming) {
++    const reader = res.body.getReader();
++    let had = new Uint8Array(0);
++    const take = async (length) => {
++      const parts = [had];
++      let size = had.length;
++      while (size < length) {
++        const { done, value } = await reader.read();
++        if (done) throw new Error("The answer ended too early");
++        parts.push(value);
++        size += value.length;
++      }
++      const all = new Uint8Array(size);
++      let at = 0;
++      for (const part of parts) {
++        all.set(part, at);
++        at += part.length;
++      }
++      had = all.subarray(length);
++      return all.subarray(0, length);
++    };
++    const takeJson = async () => {
++      const length = await take(4);
++      return JSON.parse(new TextDecoder().decode(await take(new DataView(length.buffer, length.byteOffset, 4).getUint32(0))));
++    };
++    const stop = () => reader.cancel().catch(() => {}); // else the connection is taken until the picture ends
++    // Cut off here, the change is saved all the same: the server answers after that. As with any other answer that cannot be read.
++    const data = await takeJson().catch(() => ({}));
++    if (!data.revision || comingPictures.get(coming.cardId) !== coming) {
++      stop();
++      return data;
++    }
++    coming.stop = stop;
++    coming.revision = data.revision;
++    coming.reads = true;
++    (async () => {
++      const { status, etag, type, size } = await takeJson();
++      if (status === 200 && etag && size) await showEarly(coming, new Blob([await take(size)], { type }), etag);
++    })()
++      .catch(() => {})
++      .finally(() => pictureCame(coming));
++    return data;
++  }
++
++  async function showEarly(coming, file, etag) {
++    const { cardId, scale } = coming;
++    // Not over a picture that was asked for meanwhile, nor when the design or the board is another one by now.
++    const place = () => {
++      const card = state.project === coming.project && comingPictures.get(cardId) === coming ? getCard(cardId) : null;
++      const node = card && card.revision === coming.revision ? state.cardDom.get(cardId) : null;
++      const old = node && shownPicture(card);
++      return old && old.dataset.key !== artboardRenderUrl(card, "") ? { card, node } : null;
++    };
++    await new Promise((done) => setTimeout(done)); // whoever made the change first hears that it is saved
++    if (!place()) return;
++    const next = new Image();
++    const at = URL.createObjectURL(file);
++    const ready = await loadImage(next, at, () => isSeen(getCard(cardId)));
++    URL.revokeObjectURL(at);
++    const here = ready && next.naturalWidth ? place() : null;
++    if (!here || (PICTURE_SCALES.find((s) => s >= neededScale(here.card)) || 2) > scale) return; // seen from nearer by now
++    next.dataset.etag = etag;
++    showPicture(here.node, here.card, next, { key: `early ${etag}`, scale, url: artboardRenderUrl(here.card, scale), ready });
++  }
++
++  // What the server says of a picture that `showEarly` put there: true when it is the right one, and has its key now, or the right one.
++  async function checkEarly(id, key, scale, url, isStill) {
++    const card = getCard(id);
++    const early = card && shownPicture(card);
++    if (!early || !early.dataset.etag || Number(early.dataset.scale) !== scale) return null;
++    const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders({ "If-None-Match": early.dataset.etag }) }).catch(() => null);
++    if (res && res.status === 200) return res.blob().catch(() => null);
++    if (!res || res.status !== 304 || !isStill() || !early.isConnected) return null;
++    const now = getCard(id);
++    if (!now || artboardRenderUrl(now, "") !== key) return null;
++    Object.assign(early.dataset, { key, currentUrl: url });
++    for (const name of ["failedUrl", "triedUrl", "passing"]) delete early.dataset[name];
++    return true;
++  }
++
+   function showPicture(node, card, next, { key, scale, url, ready }) {
+     const frame = node.querySelector(".artboard-frame");
+     const old = frame.querySelector(".artboard-img");
+@@ -3754,7 +3874,7 @@
+       const before = source || rememberedSource(card, revisionNow()) || (await readSource(card));
+       const revision = revisionNow();
+       if (revision) body.revision = revision;
+-      const out = await apiPost("artboard.patch", body);
++      const out = await apiPost("artboard.patch", body, undefined, "", pictureWithChange(cardId));
+       if (!more || stepsOf.cardId !== cardId) stepsOf.old.clear();
+       stepsOf.cardId = cardId;
+       if (out.revision && out.previousRevision !== out.revision) stepsOf.old.add(out.previousRevision);
+@@ -5471,7 +5591,7 @@
+       }
+       const content =
+         source.content.slice(0, place) + lead + old + tail + source.content.slice(place + found.length);
+-      const out = await apiPost("file.write", { path: card.htmlPath, content }, project);
++      const out = await apiPost("file.write", { path: card.htmlPath, content }, project, "", pictureWithChange(cardId));
+       from.splice(at, 1);
+       news("undo");
+       to.push({ cardId, change: { at: place + lead.length, lead: entry.change.lead, old: now, now: old, tail: entry.change.tail } });

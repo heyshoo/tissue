@@ -1,0 +1,27 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index e6be9b1..1135e39 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -1232,6 +1232,7 @@
+     }
+   }
+ 
++  const SILENT_MS = 40000;
+   function connectSse() {
+     disconnectSse();
+     setConnStatus("reconnecting");
+@@ -1239,6 +1240,14 @@
+     const es = new EventSource(url, { withCredentials: true });
+     state.sse = es;
+ 
++    // A connection can go silent without an end, for example when a phone changes its network. The server pings every 15 s.
++    let heardAt = Date.now();
++    for (const type of ["open", "error", "ping"]) es.addEventListener(type, () => { heardAt = Date.now(); });
++    const watch = setInterval(() => {
++      if (state.sse !== es) clearInterval(watch);
++      else if (es.readyState !== EventSource.CLOSED && Date.now() - heardAt > SILENT_MS) connectSse();
++    }, 5000);
++
+     es.addEventListener("open", () => {
+       state.sseFailures = 0;
+       setConnStatus("live");

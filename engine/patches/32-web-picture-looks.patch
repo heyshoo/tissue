@@ -1,0 +1,58 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 9eb384a..128b732 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -106,7 +106,8 @@
+     },
+     modal: null, // { type: "project" | "slide" | "text", ... }
+     sse: null,
+-    // Card -> the event after which its picture changed although its page did not: a file that it uses did.
++    // Card -> how often its picture was outdated, as the server counts it. Without that, the event after which
++    // its picture changed although its page did not: a file that it uses did.
+     looks: new Map(),
+     reloadedAs: new Map(),
+     sseReconnectTimer: null,
+@@ -429,8 +430,14 @@
+ 
+   function artboardRenderUrl(card, bucket) {
+     const rev = card.revision || "0";
+-    const look = state.looks.get(card.id);
+-    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}${look ? `&look=${look}` : ""}&scale=${bucket}`);
++    // Always there: without it the address would be one that browsers were once told to keep for a year.
++    const look = state.looks.get(card.id) || 0;
++    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}&as=${look}&scale=${bucket}`);
++  }
++
++  // With each board the server says all of its counts, so what changed while this page was not connected shows too.
++  function takeLooks(looks) {
++    for (const [cardId, look] of Object.entries(looks || {})) state.looks.set(cardId, look);
+   }
+ 
+   function formatElShort(el) {
+@@ -1153,6 +1160,7 @@
+       if (state.project !== project) return;
+       state.loadError = null;
+       state.boardReady = true;
++      takeLooks(data.looks);
+       state.cards = Array.isArray(data.cards) ? data.cards : [];
+       state.edges = Array.isArray(data.edges) ? data.edges : [];
+       state.areas = Array.isArray(data.areas) ? data.areas : [];
+@@ -1237,6 +1245,7 @@
+       const prevEditCard = state.edit.cardId ? getCard(state.edit.cardId) : null;
+       const prevRev = prevEditCard ? prevEditCard.revision : null;
+ 
++      takeLooks(payload.looks);
+       state.cards = Array.isArray(payload.board.cards) ? payload.board.cards : [];
+       state.edges = Array.isArray(payload.board.edges) ? payload.board.edges : [];
+       state.areas = Array.isArray(payload.areas) ? payload.areas : [];
+@@ -1281,7 +1290,9 @@
+         if (revision) card.revision = revision;
+         const node = state.cardDom.get(cardId);
+         const shown = node && node.querySelector(".artboard-img")?.dataset.currentUrl;
+-        if (!shown || shown.includes(`?rev=${encodeURIComponent(revision)}&`) || state.reloadedAs.get(cardId) === revision) {
++        if (payload.look) {
++          state.looks.set(cardId, payload.look);
++        } else if (!shown || shown.includes(`?rev=${encodeURIComponent(revision)}&`) || state.reloadedAs.get(cardId) === revision) {
+           state.looks.set(cardId, payload.seq);
+         }
+         state.reloadedAs.set(cardId, revision);

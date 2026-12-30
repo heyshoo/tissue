@@ -1,0 +1,25 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index 7b088d9..3603496 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -2094,6 +2094,20 @@ textarea {
+     display: none;
+   }
+ 
++  /* Beside the buttons many agents would push this bar over the one on the left. */
++  .presence-group {
++    position: absolute;
++    top: calc(100% + 6px);
++    right: 0;
++    width: max-content;
++    max-width: calc(100vw - 16px);
++  }
++
++  .agent-avatars {
++    flex-wrap: wrap;
++    justify-content: flex-end;
++  }
++
+   .hud-top-right .agent-avatar {
+     width: 24px;
+     height: 24px;

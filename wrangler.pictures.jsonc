@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // The pictures of view-only links, with Cloudflare's cache in front (src/front.ts). Optional: docs/DEPLOY.md.
+  "name": "tissue-pictures",
+  "main": "src/front.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "upload_source_maps": true,
+  "workers_dev": true,
+  // For all of this Worker, so nothing else may be added to it.
+  "cache": { "enabled": true },
+  "services": [{ "binding": "MAIN", "service": "tissue", "entrypoint": "VisitorPictures" }],
+  "limits": { "cpu_ms": 1000 },
+  "observability": { "enabled": true, "redact_query_string": true, "traces": { "enabled": true, "head_sampling_rate": 0.05 } }
+}

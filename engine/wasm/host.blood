@@ -1,0 +1,61 @@
+/// The module's imports. All of them answer at once: none may wait for a promise.
+///
+/// A call that has bytes to give answers how many (0 or more) and keeps them until `take` copies them out; the next
+/// such call replaces them. A failed one answers minus the Linux error number: -2 is "not there".
+namespace napkin_wasm
+
+pub shareable extern service Host {
+    /// The whole file. Links are followed.
+    fn read(path: [u8]) -> i32 = "nw_fs_read"
+    /// What is at `path` itself, as `STAT_BYTES` bytes: kind (0 file, 1 folder, 2 link, 3 other), length, time of the
+    /// last change in ns, and a number that no other file has; each is 8 bytes, little endian.
+    fn stat(path: [u8]) -> i32 = "nw_fs_stat"
+    /// The entries of a folder in the order of their names: for each its kind (1 byte), the length of the name (4, little
+    /// endian) and the name.
+    fn list(path: [u8]) -> i32 = "nw_fs_list"
+    /// `path` from the root, without links, `.` and `..`.
+    fn resolve(path: [u8]) -> i32 = "nw_fs_resolve"
+    /// A number for a file that is read in parts, until `close`.
+    fn open(path: [u8]) -> i32 = "nw_fs_open"
+    /// Of an open file: like `stat`.
+    fn stat_open(file: i32) -> i32 = "nw_fs_stat_open"
+    /// Up to `len` bytes from `at` on; fewer at the end of the file.
+    fn read_open(file: i32, at: f64, len: u32) -> i32 = "nw_fs_read_open"
+    fn close(file: i32) -> i32 = "nw_fs_close"
+    /// The whole file, new or replaced. Its folder must be there. 0, or minus an error, as for the three below.
+    fn write(path: [u8], bytes: [u8]) -> i32 = "nw_fs_write"
+    /// A folder with every folder above it; fine when it is there.
+    fn mkdir(path: [u8]) -> i32 = "nw_fs_mkdir"
+    /// A file, a link or an empty folder.
+    fn remove(path: [u8]) -> i32 = "nw_fs_remove"
+    /// A file or a folder with what is in it; replaces a file at `to`.
+    fn rename(from: [u8], to: [u8]) -> i32 = "nw_fs_rename"
+    /// Copies the bytes of the last call to `out`, which has room for exactly as many.
+    fn take(mut out: [u8]) = "nw_take"
+
+    /// The value of an environment variable; negative when there is none.
+    fn env(name: [u8]) -> i32 = "nw_env"
+
+    /// Something a picture lacks, such as a file that is not there. Any number of times before the answer.
+    fn warn(text: [u8]) = "nw_warn"
+    /// `reach`: how many pixels beyond the picture would have changed it, had they been drawn (`ras.Canvas.reach`).
+    fn answer(width: u32, height: u32, png: [u8], reach: i32) = "nw_answer"
+    fn refuse(why: [u8]) = "nw_refuse"
+
+    /// Ms since 1970; the same during a whole call.
+    fn now_ms() -> f64 = "nw_now_ms"
+    fn random(mut out: [u8]) = "nw_random"
+    /// What the host loaded from `url` before the call. -2 when it did not; minus the status when that was not 2xx.
+    fn fetched(url: [u8]) -> i32 = "nw_fetched"
+    /// The answer to a call; `headers` is a JSON object of texts.
+    fn reply(status: u32, headers: [u8], body: [u8]) = "nw_reply"
+    fn log(text: [u8]) = "nw_log"
+}
+
+priv const STAT_BYTES: u64 = 32
+
+priv fn taken(n: i32) -> Vec<u8> needs { Host } {
+    let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    if n > 0 { Host.take(mut out[..]) }
+    out
+}

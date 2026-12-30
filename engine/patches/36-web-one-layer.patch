@@ -1,0 +1,765 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index 5063cf0..9120964 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -362,9 +362,6 @@ textarea {
+   width: 0;
+   height: 0;
+   transform-origin: 0 0;
+-  --inv-z: 1;
+-  --title-scale: 1;
+-  --title-max-w-pct: 100%;
+ }
+ 
+ .layer {
+@@ -428,17 +425,31 @@ textarea {
+    Cards
+    ========================================================================= */
+ 
++/* What fades or glides on the board does so by these. An animated `opacity` or `transform` would give it a layer of its own: see applyCamera. */
++/* Only for cards: Safari before 16.4 does not know @property. There what is in a card inherits it, and would be dimmed twice. */
++@property --shown { syntax: "<number>"; inherits: false; initial-value: 1; }
++@property --at-x { syntax: "<length>"; inherits: false; initial-value: 0px; }
++@property --at-y { syntax: "<length>"; inherits: false; initial-value: 0px; }
++
++/* Of the dots behind the board, which change with every move of it. Inherited, each change would be a new style for all that is on the board,
++   and Safari keeps the old ones for minutes. */
++@property --grid-size { syntax: "<length>"; inherits: false; initial-value: 24px; }
++@property --grid-x { syntax: "<length>"; inherits: false; initial-value: 0px; }
++@property --grid-y { syntax: "<length>"; inherits: false; initial-value: 0px; }
++@property --grid-dot-r { syntax: "<length>"; inherits: false; initial-value: 1.15px; }
++
+ .card {
+   position: absolute;
+   top: 0;
+   left: 0;
+   pointer-events: auto;
+   border-radius: var(--radius-card);
+-  transition: opacity 140ms ease, box-shadow 140ms ease;
++  opacity: var(--shown, 1);
++  transition: --shown 140ms ease, box-shadow 140ms ease;
+ }
+ 
+ .card.is-dimmed {
+-  opacity: 0.22;
++  --shown: 0.22;
+ }
+ 
+ .card.is-selected {
+@@ -481,11 +492,10 @@ textarea {
+   align-items: center;
+   gap: 6px;
+   padding-bottom: 7px;
+-  max-width: var(--title-max-w-pct, 100%);
++  max-width: 100%;
+   overflow: hidden;
+   white-space: nowrap;
+   transform-origin: bottom left;
+-  transform: scale(var(--title-scale, clamp(0.75, var(--inv-z, 1), 2.35)));
+   pointer-events: auto;
+ }
+ 
+@@ -772,7 +782,6 @@ textarea {
+   white-space: nowrap;
+   pointer-events: auto;
+   transform-origin: bottom left;
+-  transform: scale(clamp(0.78 * var(--least-label, 1), var(--inv-z, 1), 2.1));
+ }
+ 
+ .card-area.is-selected {
+@@ -1019,13 +1028,16 @@ textarea {
+   top: 0;
+   left: 0;
+   pointer-events: none;
+-  will-change: transform;
+-  transition: transform 120ms linear;
++  transform: translate(var(--at-x), var(--at-y));
++  transition: --at-x 120ms linear, --at-y 120ms linear;
++}
++
++.no-names .agent-cursor-pill {
++  display: none;
+ }
+ 
+ .agent-cursor-inner {
+   transform-origin: top left;
+-  transform: scale(var(--inv-z, 1));
+ }
+ 
+ .agent-cursor-arrow {
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 4d7ab24..923e961 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -94,6 +94,8 @@
+     spaceDown: false,
+     camera: { x: 64, y: 64, z: 0.45 },
+     cameraAnim: null,
++    screen: { width: Infinity, height: Infinity }, // the size of the viewport, once it is known
++    fitted: null, // where the camera was put to show everything
+     hasFittedProject: false,
+     edit: {
+       cardId: null,
+@@ -120,6 +122,9 @@
+     picturesAsked: false,
+     picturesTimer: null,
+     picturesZoom: 0,
++    picturesFull: false, // more than this screen gets
++    picturesHad: new Set(), // addresses that have been loaded
++    picturesKept: new Map(), // address -> an <img> that was let go, the longest ago first; see PICTURES_KEPT
+     tiles: new Map(), // address -> a sharp part of an artboard, there or on its way; the one needed longest ago first
+     tileWants: [], // best first
+     tileLimits: new Map(), // card -> { key, most }: what its page is too heavy for, while its picture has this key
+@@ -564,6 +569,7 @@
+   // a healthy connection must not hide a save that failed.
+   function renderConnStatus() {
+     const status = state.sseStatus;
++    if (!isNews(dom.connStatus, [status, Boolean(state.loadError), state.unsaved.size > 0 || Boolean(state.saveError)])) return;
+     dom.connStatus.classList.remove("is-reconnecting", "is-offline", "is-unsaved");
+     if (state.loadError) {
+       dom.connStatus.classList.add("is-offline");
+@@ -1381,15 +1387,10 @@
+ 
+   function applyCamera() {
+     const { x, y, z } = state.camera;
+-    const invZ = 1 / z;
+-    // How large titles and labels are at least: the same at 10x as at 4x.
+-    const leastLabel = Math.min(1, 4 * invZ);
+-    const titleScale = clamp(invZ, 0.75 * leastLabel, 2.35);
+-    dom.stage.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+-    dom.stage.style.setProperty("--inv-z", String(invZ));
+-    dom.stage.style.setProperty("--least-label", String(leastLabel));
+-    dom.stage.style.setProperty("--title-scale", String(titleScale));
+-    dom.stage.style.setProperty("--title-max-w-pct", `${(100 / titleScale).toFixed(4)}%`);
++    // In two dimensions, as everything on the board: it is then painted into the one layer of the screen. With a layer of its own (translate3d,
++    // will-change, an animated transform or opacity) Safari keeps what is on it at the size of the board, three times: 2 GB for 100 cards.
++    dom.stage.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
++    scaleLabels();
+ 
+     // Adaptive dot-grid spacing: keep screen dot spacing cleanly between 16px and 38px
+     let step = 32;
+@@ -1405,11 +1406,53 @@
+     dom.viewport.style.setProperty("--grid-y", `${gy.toFixed(2)}px`);
+     dom.viewport.style.setProperty("--grid-dot-r", `${dotR}px`);
+ 
+-    dom.btnZoomReset.textContent = `${Math.round(z * 100)}%`;
++    setText(dom.btnZoomReset, `${Math.round(z * 100)}%`);
++    showCursorNames();
+ 
+     askPicturesAfterMove();
+   }
+ 
++  // Labels, handles and cursors keep their size on the screen. Each is told the scale by itself, when it changes and, of the titles, only those on
++  // the screen: a custom property of the board is a new style for everything on it at each step of a zoom, and Safari keeps those for minutes.
++  const LABELS_AROUND = 200; // pixels beside the screen, as a title is above its card
++
++  function scaleLabels() {
++    const invZ = 1 / state.camera.z;
++    // How large titles and labels are at least: the same at 10x as at 4x.
++    const leastLabel = Math.min(1, 4 * invZ);
++    const titleScale = clamp(invZ, 0.75 * leastLabel, 2.35);
++    const areaScale = clamp(invZ, 0.78 * leastLabel, 2.1);
++    for (const card of state.cards) {
++      const node = state.cardDom.get(card.id);
++      const scale = card.kind === "area" ? areaScale : titleScale;
++      if (!node || node.labelScale === scale) continue;
++      const label = node.querySelector(".card-title-strip, .area-tab");
++      if (!label) continue;
++      if (card.kind !== "area" && Math.max(...besideScreen(onScreen(card), state.screen)) > LABELS_AROUND) continue;
++      node.labelScale = scale;
++      label.style.transform = `scale(${scale})`;
++      if (card.kind !== "area") label.style.maxWidth = `${(100 / scale).toFixed(4)}%`;
++    }
++    for (const node of [dom.layerEdit.firstChild && dom.layerEdit, state.inlineText && state.inlineText.area]) {
++      if (!node || node.labelScale === invZ) continue;
++      node.labelScale = invZ;
++      node.style.setProperty("--inv-z", String(invZ));
++      node.style.setProperty("--least-label", String(leastLabel));
++    }
++    for (const node of state.cursorDom.values()) {
++      if (node.labelScale === invZ) continue;
++      node.labelScale = invZ;
++      node.firstChild.style.transform = `scale(${invZ})`;
++    }
++  }
++
++  // Of a node with nothing but text. `textContent` makes a new node each time, also when it says the same.
++  function setText(node, text) {
++    if (node.textContent === text) return;
++    if (node.firstChild && node.firstChild === node.lastChild) node.firstChild.data = text;
++    else node.textContent = text;
++  }
++
+   function cancelCameraAnim() {
+     if (state.cameraAnim) {
+       cancelAnimationFrame(state.cameraAnim);
+@@ -1419,6 +1462,7 @@
+ 
+   function animateCameraTo(target, durationMs = 260) {
+     cancelCameraAnim();
++    state.fitted = null;
+     const start = { x: state.camera.x, y: state.camera.y, z: state.camera.z };
+     const t0 = performance.now();
+     const step = (now) => {
+@@ -1432,6 +1476,7 @@
+         state.cameraAnim = requestAnimationFrame(step);
+       } else {
+         state.cameraAnim = null;
++        state.camera = { ...target }; // not a rounding error beside it
+       }
+     };
+     state.cameraAnim = requestAnimationFrame(step);
+@@ -1502,6 +1547,7 @@
+       state.camera = target;
+       applyCamera();
+     }
++    state.fitted = { ...target };
+   }
+ 
+   function focusCard(cardId, opts = {}) {
+@@ -1550,6 +1596,12 @@
+   const PICTURES_AT_ONCE = 16;
+   const LARGE_AT_ONCE = 4; // from scale 1 on
+   const PICTURES_SETTLE_MS = 180;
++  const PICTURE_BYTES = 96 * 1024 * 1024; // of all pictures on the cards, unpacked
++  const PICTURE_SCREENS = 5; // and, down to half of that, not more than so many times what fills the screen: 50 MB on a phone
++  // Chrome keeps the file and the unpacked picture of each <img> it has painted, also after that is gone, and the same picture in a new <img> is
++  // another one to it: 200 MB after three minutes of moving about. So there the <img> itself comes back; what it has unpacked, Chrome drops when
++  // memory is short. Safari would keep it unpacked.
++  const PICTURES_KEPT = "userAgentData" in navigator ? 300 : 0; // on a large screen; their files are 0.2 MB each
+ 
+   function onScreen(card) {
+     const { x, y, z } = state.camera;
+@@ -1565,14 +1617,28 @@
+     return ((right - left) * (window.devicePixelRatio || 1)) / designWidth / PICTURE_STRETCH;
+   }
+ 
++  // How much of PICTURE_BYTES this screen gets.
++  function pictureShare() {
++    const { width, height } = state.screen;
++    return clamp((PICTURE_SCREENS * width * height * (window.devicePixelRatio || 1) ** 2 * 4) / PICTURE_BYTES, 0.5, 1);
++  }
++
++  // How far a card is beside the screen, in pixels; below 0 where it is on it.
++  function besideScreen({ left, top, right, bottom }, screen) {
++    return [Math.max(-right, left - screen.width), Math.max(-bottom, top - screen.height)];
++  }
++
++  function isSeen(card) {
++    return Boolean(card) && Math.max(...besideScreen(onScreen(card), state.screen)) < 0;
++  }
++
+   // What of this card should be loaded now, or null. For more than the last scale there are tiles.
+   function wantedPicture(card, screen) {
+     const node = state.cardDom.get(card.id);
+     const img = node && node.querySelector(".artboard-img");
+     if (!img) return null;
+     const { left, top, right, bottom } = onScreen(card);
+-    const outX = Math.max(-right, left - screen.width);
+-    const outY = Math.max(-bottom, top - screen.height);
++    const [outX, outY] = besideScreen({ left, top, right, bottom }, screen);
+     if (outX > screen.width || outY > screen.height) return null; // more than one screen away
+     const visible = outX < 0 && outY < 0;
+     const close = outX < screen.width / 2 && outY < screen.height / 2;
+@@ -1581,7 +1647,8 @@
+     const need = neededScale(card);
+     // Sharp before it comes into view. Farther away the smallest will do.
+     const scale = close ? PICTURE_SCALES.find((s) => s >= need) || 2 : PICTURE_SCALES[0];
+-    if (fresh && Number(img.dataset.scale) >= scale) return null;
++    const have = Number(img.dataset.scale);
++    if (fresh && (have === scale || (have > scale && !state.picturesFull))) return null;
+     const url = artboardRenderUrl(card, scale);
+     // One that just failed is not asked for again on every repaint.
+     if (img.dataset.failedUrl === url && Date.now() - Number(img.dataset.failedAt || 0) < RENDER_RETRY_MS) return null;
+@@ -1598,6 +1665,7 @@
+ 
+   function refreshPictures() {
+     const screen = dom.viewport.getBoundingClientRect();
++    freePictures(screen);
+     const wants = [];
+     for (const card of state.cards) {
+       const want = card.kind === "artboard" ? wantedPicture(card, screen) : null;
+@@ -1610,13 +1678,61 @@
+       const want = byId.get(id);
+       if (want && want.key === job.key && job.scale <= want.scale) continue;
+       state.pictureJobs.delete(id);
+-      job.next.src = ""; // ends the request
++      if (!job.had) job.next.src = ""; // ends the request
+     }
+     state.pictureWants = wants;
+     startPictures();
+     refreshTiles(screen);
+   }
+ 
++  // Above that the pictures that are farthest from the screen go, and what is seen gets the size that is needed there. The smallest ones stay as
++  // long as all together are under PICTURE_BYTES: they are 0.2 MB each, and are what is seen after zooming out.
++  function freePictures(screen) {
++    const most = PICTURE_BYTES * pictureShare();
++    let bytes = 0;
++    let large = 0;
++    const away = [];
++    for (const card of state.cards) {
++      const node = card.kind === "artboard" ? state.cardDom.get(card.id) : null;
++      const img = node && node.querySelector(".artboard-img");
++      if (!img || !img.naturalWidth) continue;
++      const size = img.naturalWidth * img.naturalHeight * 4;
++      const small = Number(img.dataset.scale) === PICTURE_SCALES[0];
++      const [outX, outY] = besideScreen(onScreen(card), screen);
++      bytes += size;
++      if (!small) large += size;
++      // Nearer than one screen it would be asked for again.
++      if (outX > screen.width || outY > screen.height) away.push({ card, node, img, size, small, far: Math.max(outX / screen.width, outY / screen.height) });
++    }
++    away.sort((a, b) => a.small - b.small || b.far - a.far);
++    for (const { card, node, img, size, small } of away) {
++      if (bytes <= PICTURE_BYTES && (small || large <= most)) continue;
++      bytes -= size;
++      if (!small) large -= size;
++      const none = new Image();
++      none.className = "artboard-img";
++      none.alt = img.alt;
++      none.draggable = false;
++      letGo(img, none, true);
++      updateArtboardImage(none, node.querySelector(".artboard-frame"), card, false);
++    }
++    state.picturesFull = large > most || bytes > PICTURE_BYTES;
++  }
++
++  // Takes an <img> off the page; `again` when it may be wanted again. Without its address, or the browser keeps the picture for a while. That goes
++  // first: Chrome keeps an <img> that loses its address when it is off the page already, until the page is closed.
++  function letGo(img, next, again = false) {
++    const { currentUrl } = img.dataset; // a tile has none
++    if (again && PICTURES_KEPT && currentUrl) {
++      state.picturesKept.set(currentUrl, img);
++      if (state.picturesKept.size > PICTURES_KEPT * pictureShare()) state.picturesKept.delete(state.picturesKept.keys().next().value);
++    } else {
++      img.removeAttribute("src");
++    }
++    if (next) img.replaceWith(next);
++    else img.remove();
++  }
++
+   function startPictures() {
+     if (Date.now() < state.picturesHeldUntil) return;
+     const jobs = state.pictureJobs;
+@@ -1635,22 +1751,42 @@
+     return (ready && ready.key === artboardRenderUrl(card, "") && ready.objects[scale]) || null;
+   }
+ 
++  // What is seen is decoded before it is shown, so that nothing flickers. What is beside the screen is not: a browser
++  // keeps what was decoded and never painted, also after the page let the picture go (300 MB in Chrome after a minute of moving about).
++  function unpack(img, seen) {
++    return new Promise((done) => {
++      if (!seen()) return done();
++      setTimeout(done, 1000); // a page in the background may never get to that
++      img.decode().then(done, done);
++    });
++  }
++
++  // Whether it has come.
++  function loadImage(img, src, seen) {
++    return new Promise((done) => {
++      img.decoding = "sync"; // else it may come into view as an empty place first
++      img.onerror = () => done(false);
++      img.onload = () => unpack(img, seen).then(() => done(true));
++      img.src = src;
++    });
++  }
++
+   async function loadPicture({ id, key, scale, url, beside }) {
+-    const next = new Image();
+-    const job = { key, scale, next };
++    const had = state.picturesKept.get(url);
++    const next = had || new Image();
++    const job = { key, scale, next, had };
+     state.pictureJobs.set(id, job);
+     next.fetchPriority = beside ? "low" : "high";
+     const stored = storedPicture(getCard(id), scale);
+     let held = false;
+-    const ready = await new Promise((done) => {
+-      next.onerror = () => done(false);
+-      next.onload = () => {
+-        // Decoded first, so that nothing flickers. A page in the background may never get to that.
+-        setTimeout(done, 1000, true);
+-        next.decode().then(() => done(true), () => done(true));
+-      };
+-      next.src = stored ? onBoard(`${state.picturesAt}/picture/${stored}`) : url;
+-    });
++    // One that was let go is still in the browser's cache. An <img> would have it ask the server whether that has changed, which the address says.
++    const kept = !had && !stored && state.picturesHad.has(url) && (await fetch(url, { cache: "force-cache" }).then((res) => (res.ok ? res.blob() : null), () => null));
++    if (state.pictureJobs.get(id) !== job) return; // stopped
++    const keptAt = kept ? URL.createObjectURL(kept) : "";
++    const seen = () => isSeen(getCard(id));
++    const ready = had ? await unpack(had, seen).then(() => true) : await loadImage(next, stored ? onBoard(`${state.picturesAt}/picture/${stored}`) : keptAt || url, seen);
++    if (ready) state.picturesHad.add(url);
++    if (keptAt) URL.revokeObjectURL(keptAt);
+     if (!ready && stored && state.pictureJobs.get(id) === job) {
+       // An <img> does not say why. Too many requests are no reason to ask the board instead.
+       held = Date.now() < state.picturesHeldUntil || holdPictures(await fetch(onBoard(`/picture/${stored}`)).catch(() => null));
+@@ -1692,7 +1828,7 @@
+     }
+     clearArtboardError(frame);
+     // Where its memory is short the server draws smaller than asked.
+-    if (old.dataset.key === key && old.naturalWidth >= next.naturalWidth) {
++    if (old.dataset.key === key && old.naturalWidth >= next.naturalWidth && !(state.picturesFull && scale < Number(old.dataset.scale))) {
+       old.dataset.scale = String(scale);
+       return;
+     }
+@@ -1700,16 +1836,32 @@
+     next.alt = old.alt;
+     next.draggable = false;
+     Object.assign(next.dataset, { key, scale, currentUrl: url });
+-    old.replaceWith(next);
++    state.picturesKept.delete(url);
++    letGo(old, next, old.dataset.key === key);
+     // Sharp parts of an older design go with its picture, all at once.
+-    if (old.dataset.key !== key) dropTiles((tile) => tile.id === card.id && tile.key !== key);
++    if (old.dataset.key !== key) {
++      dropTiles((tile) => tile.id === card.id && tile.key !== key);
++      for (const [at, img] of state.picturesKept) if (img.dataset.key === old.dataset.key) state.picturesKept.delete(at);
++    }
+     if (!frame.classList.contains("has-preview")) return;
+-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
++    if (!isSeen(card) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+       showPreview(frame, "");
+       return;
+     }
+-    const done = () => showPreview(frame, "");
+-    next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" }).finished.then(done, done);
++    fadeIn(next, () => showPreview(frame, ""));
++  }
++
++  // Step by step: of an animation of a custom property Safari keeps something each time, 8 MB a minute where pictures come and go. An
++  // animated `opacity` would make a layer, see applyCamera.
++  function fadeIn(img, done) {
++    const began = performance.now();
++    const step = () => {
++      const part = clamp((performance.now() - began) / 180, 0, 1);
++      img.style.opacity = part < 1 ? String(1 - (1 - part) ** 2) : "";
++      if (part < 1) requestAnimationFrame(step);
++      else done();
++    };
++    step();
+   }
+ 
+   // Tiles: seen from near, sharp parts of a design lie over its picture, which stays. Only what is on the screen
+@@ -1722,7 +1874,7 @@
+   const SLOW_TILES_AT_ONCE = 2;
+   const SLOW_TILE_MS = 600;
+   const TILES_AROUND = 0.25; // of the shorter side of the screen
+-  const TILES_KEPT = 80; // that are not needed now
++  const TILES_KEPT = 80; // that are not needed now, on a large screen
+ 
+   // The scale of the tiles that a card needs now, 0 for none.
+   function tileScale(card, img) {
+@@ -1798,7 +1950,7 @@
+       const tile = state.tiles.get(url);
+       if (tile && state.tiles.delete(url)) state.tiles.set(url, tile); // needed last
+     }
+-    let spare = [...state.tiles.keys()].filter((url) => !wants.has(url)).length - TILES_KEPT;
++    let spare = [...state.tiles.keys()].filter((url) => !wants.has(url)).length - TILES_KEPT * pictureShare();
+     dropTiles((tile, url) => !wants.has(url) && spare-- > 0);
+     state.tileWants = [...wants.values()].sort((a, b) => a.beside - b.beside || a.far - b.far);
+     startTiles();
+@@ -1809,8 +1961,7 @@
+     for (const [url, tile] of state.tiles) {
+       if (!tile.img || !which(tile, url)) continue;
+       state.tiles.delete(url);
+-      tile.img.remove();
+-      URL.revokeObjectURL(tile.img.src);
++      letGo(tile.img);
+     }
+   }
+ 
+@@ -1833,16 +1984,15 @@
+     const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders(), priority: beside ? "low" : "high" }).catch(() => null);
+     const blob = res && res.ok ? await res.blob().catch(() => null) : null;
+     const img = new Image();
+-    if (blob) {
+-      img.src = URL.createObjectURL(blob);
+-      await img.decode().catch(() => {});
+-      state.tileMs = performance.now() - began;
+-    }
++    const at = blob ? URL.createObjectURL(blob) : "";
++    const ready = blob && (await loadImage(img, at, () => !beside));
++    if (blob) state.tileMs = performance.now() - began;
++    if (blob) URL.revokeObjectURL(at); // else the browser keeps the file until the page is closed
+     state.tiles.delete(url);
+     const card = getCard(id);
+     const node = state.cardDom.get(id);
+     const picture = node && node.querySelector(".artboard-img");
+-    if (!blob || !img.naturalWidth) {
++    if (!ready || !img.naturalWidth) {
+       tileFailed(tile, res);
+     } else if (card && picture && picture.dataset.key === key && artboardRenderUrl(card, "") === key) {
+       Object.assign(img, { className: "artboard-tile", alt: "", draggable: false });
+@@ -1850,9 +2000,7 @@
+       Object.assign(img.style, { left: `${x * side}px`, top: `${y * side}px`, width: `${img.naturalWidth / scale}px`, height: `${img.naturalHeight / scale}px`, zIndex: scale });
+       tilesLayer(node, card).append(img);
+       state.tiles.set(url, { ...tile, img });
+-    } else {
+-      URL.revokeObjectURL(img.src); // of an older design
+-    }
++    } // else it is of an older design
+     askPictures();
+   }
+ 
+@@ -1925,6 +2073,7 @@
+     if (forceReload) {
+       delete img.dataset.key;
+       delete img.dataset.failedUrl;
++      for (const scale of PICTURE_SCALES) for (const had of [state.picturesHad, state.picturesKept]) had.delete(artboardRenderUrl(card, scale));
+     }
+     if (!img.dataset.currentUrl) {
+       const ready = state.ready.get(card.id);
+@@ -2034,7 +2183,6 @@
+ 
+       const drawX = draggingCardId === card.id ? state.gesture.curX : card.x;
+       const drawY = draggingCardId === card.id ? state.gesture.curY : card.y;
+-      // Not translate3d: Safari then keeps each card at its full size, three times, which made a board of 100 cards crash on iPhones.
+       el.style.transform = `translate(${drawX}px, ${drawY}px)`;
+       el.style.width = `${Math.max(card.w || 160, 1)}px`;
+       el.style.height = `${Math.max(card.h || 80, 1)}px`;
+@@ -2056,6 +2204,7 @@
+     updateCardsPresenceChrome();
+     renderEdges();
+     renderEditOverlay();
++    scaleLabels();
+   }
+ 
+   function createCardElement(card) {
+@@ -2155,7 +2304,7 @@
+         codeEl.classList.add("is-hidden");
+       }
+       const label = cardLabel(card);
+-      titleEl.textContent = label;
++      setText(titleEl, label);
+       titleEl.title = label;
+       img.alt = label;
+       updateArtboardImage(img, frame, card, false);
+@@ -2385,10 +2534,12 @@
+ 
+       const claim = getClaimForCard(card.id);
+       el.classList.toggle("is-claimed", Boolean(claim));
+-      if (claim) {
+-        el.style.setProperty("--claim-color", agentColorOf(claim.agent));
+-      } else {
+-        el.style.removeProperty("--claim-color");
++      if (isNews(el, claim ? [agentColorOf(claim.agent)] : [])) {
++        if (claim) {
++          el.style.setProperty("--claim-color", agentColorOf(claim.agent));
++        } else {
++          el.style.removeProperty("--claim-color");
++        }
+       }
+ 
+       if (card.kind === "artboard") {
+@@ -2396,15 +2547,13 @@
+         const claimBadge = el.querySelector(".claim-badge");
+ 
+         if (dots) {
+-          dots.textContent = "";
+-          const onCard = state.agents.filter((a) => a.cardId === card.id);
+-          for (const ag of onCard) {
+-            const dot = document.createElement("span");
+-            dot.className = "card-agent-dot";
+-            dot.style.backgroundColor = ag.color || agentColorOf(ag.name);
+-            dot.title = `${ag.name} (${STATUS_LABELS[ag.status] || ag.status || "active"})`;
+-            dots.appendChild(dot);
+-          }
++          const onCard = state.agents
++            .filter((a) => a.cardId === card.id)
++            .map((ag) => [ag.color || agentColorOf(ag.name), `${ag.name} (${STATUS_LABELS[ag.status] || ag.status || "active"})`]);
++          showEach(dots, onCard, "span", "card-agent-dot", (dot, [color, title]) => {
++            dot.style.backgroundColor = color;
++            dot.title = title;
++          });
+         }
+ 
+         if (claimBadge) {
+@@ -2435,7 +2584,6 @@
+               claimBadge.appendChild(document.createTextNode(claim.agent));
+               claimBadge.dataset.agent = claim.agent;
+             }
+-            claimBadge.style.setProperty("--claim-color", agentColorOf(claim.agent));
+             claimBadge.classList.remove("is-hidden");
+           } else {
+             delete claimBadge.dataset.agent;
+@@ -2548,39 +2696,50 @@
+     }
+   }
+ 
++  // Whether `what` is shown in this node for the first time. Agents say several times a second where they are, and hardly ever anything else.
++  function isNews(node, what) {
++    const now = JSON.stringify(what);
++    if ((node.shows ?? "[]") === now) return false;
++    node.shows = now;
++    return true;
++  }
++
++  // One element for each of `what`, told only what is new to it. Made anew with all that agents say, Safari's memory would grow with it.
++  function showEach(parent, what, tag, className, show) {
++    while (parent.children.length > what.length) parent.lastElementChild.remove();
++    what.forEach((one, i) => {
++      const node = parent.children[i] || parent.appendChild(Object.assign(document.createElement(tag), { className }));
++      if (isNews(node, one)) show(node, one);
++    });
++  }
++
+   function renderPresence() {
+     // 1. Top-right overlapping avatar stack + N live pill
+-    dom.agentAvatars.textContent = "";
+     const agents = state.agents;
+     const count = agents.length;
+ 
+     dom.liveCountPill.classList.toggle("is-hidden", count === 0);
+     dom.presenceSep.classList.toggle("is-hidden", count === 0);
+-    dom.liveCountText.textContent = `${count} live`;
++    setText(dom.liveCountText, `${count} live`);
+ 
+-    for (const ag of agents) {
+-      const btn = document.createElement("button");
++    const avatars = agents.map((ag) => [ag.name, ag.color || agentColorOf(ag.name), ag.status, ag.note]);
++    showEach(dom.agentAvatars, avatars, "button", "agent-avatar", (btn, [name, col, status, note]) => {
+       btn.type = "button";
+-      btn.className = "agent-avatar";
+-      if (ag.status && ag.status !== "idle") {
+-        btn.classList.add("is-active");
+-      }
+-      const col = ag.color || agentColorOf(ag.name);
++      btn.classList.toggle("is-active", Boolean(status && status !== "idle"));
+       btn.style.setProperty("--agent-color", col);
+-      btn.textContent = (ag.name || "?").trim().charAt(0).toUpperCase() || "?";
+-      const statusTxt = STATUS_LABELS[ag.status] || ag.status || "idle";
+-      btn.title = `${ag.name} · ${statusTxt}${ag.note ? ` — ${ag.note}` : ""}`;
+-      btn.addEventListener("click", () => {
+-        if (ag.cardId && getCard(ag.cardId)) {
+-          focusCard(ag.cardId);
+-          showToast(`Centered on ${ag.name}`, { color: col });
+-        } else if (ag.cursor && Number.isFinite(ag.cursor.x) && Number.isFinite(ag.cursor.y)) {
+-          focusPoint(ag.cursor.x, ag.cursor.y);
+-          showToast(`Centered on ${ag.name}`, { color: col });
++      setText(btn, (name || "?").trim().charAt(0).toUpperCase() || "?");
++      btn.title = `${name} · ${STATUS_LABELS[status] || status || "idle"}${note ? ` — ${note}` : ""}`;
++      btn.onclick = () => {
++        const { cardId, cursor } = state.agents.find((a) => a.name === name) || {}; // where it is now
++        if (cardId && getCard(cardId)) {
++          focusCard(cardId);
++          showToast(`Centered on ${name}`, { color: col });
++        } else if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
++          focusPoint(cursor.x, cursor.y);
++          showToast(`Centered on ${name}`, { color: col });
+         }
+-      });
+-      dom.agentAvatars.appendChild(btn);
+-    }
++      };
++    });
+ 
+     // 2. Live colored agent cursors on canvas (reconciled for smooth 120ms CSS transition)
+     const seen = new Set();
+@@ -2626,17 +2785,19 @@
+       }
+ 
+       const col = ag.color || agentColorOf(ag.name);
+-      cursorEl.style.transform = `translate3d(${ag.cursor.x.toFixed(1)}px, ${ag.cursor.y.toFixed(1)}px, 0)`;
++      cursorEl.style.setProperty("--at-x", `${ag.cursor.x.toFixed(1)}px`);
++      cursorEl.style.setProperty("--at-y", `${ag.cursor.y.toFixed(1)}px`);
+       const arrowPath = cursorEl.querySelector("path");
+       const pill = cursorEl.querySelector(".agent-cursor-pill");
+       const nameSpan = cursorEl.querySelector(".agent-cursor-name");
+       const statusSpan = cursorEl.querySelector(".agent-cursor-status");
++      if (!isNews(cursorEl, [col, ag.name, ag.status])) continue;
+       if (arrowPath) arrowPath.setAttribute("fill", col);
+       if (pill) pill.style.backgroundColor = col;
+-      if (nameSpan) nameSpan.textContent = ag.name;
++      if (nameSpan) setText(nameSpan, ag.name);
+       if (statusSpan) {
+         const st = STATUS_LABELS[ag.status] || ag.status || "";
+-        statusSpan.textContent = st && st !== "idle" ? `· ${st}` : "";
++        setText(statusSpan, st && st !== "idle" ? `· ${st}` : "");
+       }
+     }
+ 
+@@ -2646,6 +2807,13 @@
+         state.cursorDom.delete(key);
+       }
+     }
++    showCursorNames();
++    scaleLabels();
++  }
++
++  // Seen from far, the names of many agents would cover the designs. Then there are only their arrows.
++  function showCursorNames() {
++    dom.layerCursors.classList.toggle("no-names", state.cursorDom.size > 3 && state.camera.z < 0.4);
+   }
+ 
+   // =========================================================================
+@@ -2862,7 +3030,7 @@
+       const box = artboardRectToWorldBox(card, vp, hov.rect);
+       const div = document.createElement("div");
+       div.className = "edit-box edit-box-hover";
+-      div.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
++      div.style.transform = `translate(${box.x}px, ${box.y}px)`;
+       div.style.width = `${Math.max(box.w, 2)}px`;
+       div.style.height = `${Math.max(box.h, 2)}px`;
+ 
+@@ -2879,7 +3047,7 @@
+       const box = artboardRectToWorldBox(card, vp, sel.rect);
+       const div = document.createElement("div");
+       div.className = "edit-box edit-box-selected";
+-      div.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
++      div.style.transform = `translate(${box.x}px, ${box.y}px)`;
+       div.style.width = `${Math.max(box.w, 2)}px`;
+       div.style.height = `${Math.max(box.h, 2)}px`;
+ 
+@@ -2918,6 +3086,7 @@
+       });
+       dom.layerEdit.appendChild(dot);
+     }
++    scaleLabels();
+   }
+ 
+   function renderInspector() {
+@@ -3879,7 +4048,7 @@
+             g.raf = 0;
+             const node = state.cardDom.get(g.cardId);
+             if (node) {
+-              node.style.transform = `translate3d(${g.curX}px, ${g.curY}px, 0)`;
++              node.style.transform = `translate(${g.curX}px, ${g.curY}px)`;
+             }
+             renderEdges();
+           });
+@@ -4358,7 +4527,7 @@
+     if (!card || !box) return;
+     const vp = (state.edit.inspect && state.edit.inspect.viewport) || card.viewport;
+     const w = artboardRectToWorldBox(card, vp, rect);
+-    box.style.transform = `translate3d(${w.x}px, ${w.y}px, 0)`;
++    box.style.transform = `translate(${w.x}px, ${w.y}px)`;
+     box.style.width = `${Math.max(w.w, 2)}px`;
+     box.style.height = `${Math.max(w.h, 2)}px`;
+   }
+@@ -4552,6 +4721,7 @@
+     });
+     state.inlineText = { area, cardId: card.id, el, was: area.value };
+     dom.layerEdit.parentElement.appendChild(area);
++    scaleLabels();
+     grow();
+     area.focus({ preventScroll: true });
+     area.select();
+@@ -5268,7 +5438,14 @@
+       state.activePointers.clear();
+       updateViewportCursor();
+     });
+-    window.addEventListener("resize", () => applyCamera());
++    // A visitor's page brings its board along, so Safari on a phone fits it before the page has its height (155 of 678 px). Until somebody
++    // moves the board, it goes on fitting, though not under a finger that holds something.
++    new ResizeObserver(([{ contentRect }]) => {
++      state.screen = { width: contentRect.width, height: contentRect.height };
++      const { camera, fitted, cameraAnim, gesture } = state;
++      if (fitted && (cameraAnim || (fitted.x === camera.x && fitted.y === camera.y && fitted.z === camera.z)) && !gesture) fitAll(false);
++      else applyCamera();
++    }).observe(dom.viewport);
+ 
+     // Save health
+     dom.saveBannerRetry.addEventListener("click", () => {

@@ -1,0 +1,31 @@
+diff --git a/pkg/server/web/index.html b/pkg/server/web/index.html
+index dd28bc1..cb357d0 100644
+--- a/pkg/server/web/index.html
++++ b/pkg/server/web/index.html
+@@ -4,7 +4,7 @@
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+   <meta name="color-scheme" content="dark light">
+-  <title>Napkin Canvas</title>
++  <title>Tissue</title>
+   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%232563eb'/%3E%3Crect x='6' y='6' width='7' height='16' rx='2' fill='%23fff'/%3E%3Crect x='15' y='6' width='7' height='7' rx='2' fill='%23fff' fill-opacity='.85'/%3E%3C/svg%3E">
+   <link rel="stylesheet" href="/app.css">
+   <script src="/app.js" defer></script>
+@@ -23,7 +23,7 @@
+           </svg>
+         </div>
+         <div>
+-          <h1 id="auth-title" class="auth-title">napkin-canvas</h1>
++          <h1 id="auth-title" class="auth-title">Tissue</h1>
+           <p class="auth-subtitle">Enter your workspace access token to continue.</p>
+         </div>
+       </div>
+@@ -105,7 +105,7 @@
+ 
+     <!-- Top-Left HUD Pill -->
+     <header id="hud-top-left" class="hud-pill hud-top-left" aria-label="Project controls">
+-      <div class="brand-mark" aria-hidden="true" title="napkin-canvas">
++      <div class="brand-mark" aria-hidden="true" title="Tissue">
+         <svg viewBox="0 0 28 28" width="20" height="20" fill="none">
+           <rect x="2" y="2" width="24" height="24" rx="7" fill="currentColor" opacity="0.18"/>
+           <rect x="5.5" y="6" width="8.5" height="7" rx="1.8" fill="currentColor"/>

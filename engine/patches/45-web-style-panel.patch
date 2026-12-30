@@ -1,0 +1,1462 @@
+diff --git a/pkg/server/web/app.css b/pkg/server/web/app.css
+index f385b4b..a4127a2 100644
+--- a/pkg/server/web/app.css
++++ b/pkg/server/web/app.css
+@@ -1036,6 +1036,8 @@ textarea {
+ 
+ .no-names .agent-cursor-pill {
+   display: none;
++  box-sizing: border-box;
++  overflow: hidden;
+ }
+ 
+ .agent-cursor-inner {
+@@ -1063,10 +1065,55 @@ textarea {
+ }
+ 
+ .agent-cursor-status {
++  position: relative;
++  flex: none; /* the label cuts a word that it still grows to, without dots */
++  max-width: 24ch;
++  overflow: hidden;
++  text-overflow: ellipsis;
+   opacity: 0.84;
+   font-weight: 500;
+ }
+ 
++.agent-cursor-dots {
++  display: none;
++  gap: 2px;
++}
++
++.is-working .agent-cursor-dots {
++  display: inline-flex;
++}
++
++.agent-cursor-dots i {
++  width: 3px;
++  height: 3px;
++  border-radius: 50%;
++  background: rgba(255, 255, 255, 0.35);
++  animation: agent-dot 1.2s steps(4) infinite; /* a colour, in few steps: no layer in Safari, and little to paint */
++}
++
++.agent-cursor-dots i:nth-child(2) {
++  animation-delay: 0.16s;
++}
++
++.agent-cursor-dots i:nth-child(3) {
++  animation-delay: 0.32s;
++}
++
++@keyframes agent-dot {
++  30% {
++    background: #ffffff;
++  }
++  60% {
++    background: rgba(255, 255, 255, 0.35);
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .agent-cursor-dots i {
++    animation: none;
++  }
++}
++
+ /* =========================================================================
+    HUD Chrome (Floating Pills)
+    ========================================================================= */
+@@ -1377,6 +1424,12 @@ textarea {
+   z-index: 3;
+ }
+ 
++.agent-avatar.is-followed {
++  outline: 2px solid var(--text);
++  outline-offset: 2px;
++  z-index: 3;
++}
++
+ .agent-avatar.is-active {
+   box-shadow: 0 0 0 2px var(--agent-color, #3b82f6);
+ }
+@@ -1812,6 +1865,116 @@ textarea {
+   min-width: 0;
+ }
+ 
++.style-row.is-hidden {
++  display: none;
++}
++
++.style-edit {
++  display: inline-flex;
++  align-items: center;
++  gap: 5px;
++  min-width: 0;
++}
++
++.style-input {
++  width: 122px;
++  height: 28px;
++  padding: 0 8px;
++  border: 1px solid var(--border);
++  border-radius: 6px;
++  background: var(--surface);
++  color: var(--text);
++  font-family: var(--font-mono);
++  font-size: 11.5px;
++  outline: none;
++}
++
++.style-select {
++  width: 155px;
++  font-family: inherit;
++  cursor: pointer;
++}
++
++.style-input-number {
++  width: 72px;
++  text-align: right;
++}
++
++.style-input:focus {
++  border-color: var(--accent);
++}
++
++.style-unit {
++  width: 14px;
++  color: var(--text-muted);
++  font-family: var(--font-mono);
++  font-size: 11px;
++}
++
++.style-toggle {
++  width: 28px;
++  height: 28px;
++  padding: 0;
++  border: 1px solid var(--border);
++  border-radius: 6px;
++  background: var(--surface);
++  color: var(--text);
++  font-size: 12.5px;
++  cursor: pointer;
++  flex-shrink: 0;
++}
++
++.style-toggle[aria-pressed="true"] {
++  background: var(--accent);
++  border-color: var(--accent);
++  color: #fff;
++}
++
++.style-toggle:focus-visible,
++.style-pick:focus-within {
++  outline: 2px solid var(--accent);
++  outline-offset: 1px;
++}
++
++/* The colour itself is painted by the box, over squares when it is see-through: the browser's own field knows no such colours. */
++.style-pick {
++  position: relative;
++  width: 28px;
++  height: 28px;
++  border: 1px solid var(--border);
++  border-radius: 6px;
++  background:
++    linear-gradient(var(--pick, transparent), var(--pick, transparent)),
++    repeating-conic-gradient(#bbb 0 25%, #fff 0 50%) 0 0 / 10px 10px;
++  overflow: hidden;
++  flex-shrink: 0;
++}
++
++.style-pick input {
++  position: absolute;
++  inset: 0;
++  width: 100%;
++  height: 100%;
++  margin: 0;
++  padding: 0;
++  border: 0;
++  opacity: 0;
++  cursor: pointer;
++}
++
++.style-edit :disabled {
++  opacity: 0.5;
++  cursor: default;
++}
++
++.style-pick:has(:disabled) {
++  opacity: 0.5;
++}
++
++.style-edit .style-pick :disabled {
++  opacity: 0;
++}
++
+ .color-swatch {
+   width: 12px;
+   height: 12px;
+@@ -2142,7 +2305,7 @@ textarea {
+     right: 0;
+     bottom: 0;
+     width: 100%;
+-    max-height: 58vh;
++    max-height: 50vh;
+     border-radius: 18px 18px 0 0;
+     border-left: none;
+     border-right: none;
+@@ -2152,6 +2315,38 @@ textarea {
+     animation: sheet-up 180ms cubic-bezier(0.22, 1, 0.36, 1);
+   }
+ 
++  /* Half a screen is for what can be changed. */
++  .insp-layout,
++  .insp-selector,
++  .insp-source {
++    display: none;
++  }
++
++  .insp-el-head {
++    margin-bottom: 0;
++  }
++
++  /* For a finger, and with letters so large that Safari does not zoom in. */
++  .style-input {
++    width: 132px;
++    height: 38px;
++    font-size: 16px;
++  }
++
++  .style-select {
++    width: 175px;
++  }
++
++  .style-input-number {
++    width: 84px;
++  }
++
++  .style-toggle,
++  .style-pick {
++    width: 38px;
++    height: 38px;
++  }
++
+   .inspector-sheet-handle {
+     display: block;
+     width: 38px;
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 725bae0..67a8065 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -49,6 +49,7 @@
+   const STORAGE_THEME = "napkin_canvas_theme";
+   const STORAGE_AGENT = "napkin_canvas_agent_name";
+   const STORAGE_UNSAVED = "napkin_canvas_unsaved_";
++  const STORAGE_VIEW = "napkin_canvas_view_";
+   // Requests that only read, or that change nothing on disk: a failure here is not a lost save.
+   const READ_OPS = new Set([
+     "board.get",
+@@ -58,6 +59,7 @@
+     "selection.set",
+     "selection.get",
+     "file.read",
++    "fonts.list",
+   ]);
+   // The page behind a link that only shows the board: nothing on it changes anything.
+   const READ_ONLY = window.location.pathname === "/s";
+@@ -244,10 +246,15 @@
+     inspW: document.getElementById("insp-w"),
+     inspH: document.getElementById("insp-h"),
+     inspFontSize: document.getElementById("insp-font-size"),
+-    inspColorSwatch: document.getElementById("insp-color-swatch"),
++    inspFont: document.getElementById("insp-font"),
++    inspBold: document.getElementById("insp-bold"),
++    inspItalic: document.getElementById("insp-italic"),
++    inspColorPick: document.getElementById("insp-color-pick"),
+     inspColor: document.getElementById("insp-color"),
+-    inspBgSwatch: document.getElementById("insp-bg-swatch"),
++    inspBgPick: document.getElementById("insp-bg-pick"),
+     inspBg: document.getElementById("insp-bg"),
++    inspBgNone: document.getElementById("insp-bg-none"),
++    inspRadius: document.getElementById("insp-radius"),
+     inspPadding: document.getElementById("insp-padding"),
+     btnInspEditText: document.getElementById("btn-insp-edit-text"),
+     btnInspFontDec: document.getElementById("btn-insp-font-dec"),
+@@ -1206,7 +1213,7 @@
+       takeReady(data.ready);
+       applyUnsavedTo(state.cards);
+       if (opts.fit !== false) {
+-        fitAll(false); // first: which pictures are asked for depends on where and how large they are seen
++        openView(); // first: which pictures are asked for depends on where and how large they are seen
+         state.hasFittedProject = true;
+       }
+       renderBoard();
+@@ -1311,7 +1318,7 @@
+       }
+ 
+       if (!state.hasFittedProject && state.cards.length > 0) {
+-        fitAll(false);
++        openView();
+         state.hasFittedProject = true;
+       }
+       renderBoard();
+@@ -1408,6 +1415,7 @@
+     // will-change, an animated transform or opacity) Safari keeps what is on it at the size of the board, three times: 2 GB for 100 cards.
+     dom.stage.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+     scaleLabels();
++    keepViewSoon();
+ 
+     // Adaptive dot-grid spacing: keep screen dot spacing cleanly between 16px and 38px
+     let step = 32;
+@@ -1555,6 +1563,60 @@
+     };
+   }
+ 
++  // -------------------------------------------------------------------------
++  // The view of last time: a page that is opened again shows the place where the person was
++  // -------------------------------------------------------------------------
++
++  let viewTimer = 0;
++  let placed = null; // the view that was brought back, and the camera it gave, until the person moves
++
++  const viewKey = () => STORAGE_VIEW + (state.board ? `${state.board}/` : "") + state.project;
++
++  const isCamera = (a) => Boolean(a) && a.x === state.camera.x && a.y === state.camera.y && a.z === state.camera.z;
++
++  // As the point in the middle, so that it holds in a window of another size. Everything at once is no place: the next time all is shown again.
++  function keepView() {
++    clearTimeout(viewTimer);
++    viewTimer = 0;
++    if (READ_ONLY || !state.boardReady || !state.hasFittedProject || state.cards.length === 0) return;
++    const { x, y, z } = state.camera;
++    const { width, height } = dom.viewport.getBoundingClientRect();
++    if (!width || !height) return;
++    try {
++      if (isCamera(state.fitted)) localStorage.removeItem(viewKey());
++      else localStorage.setItem(viewKey(), JSON.stringify({ x: (width / 2 - x) / z, y: (height / 2 - y) / z, z }));
++    } catch (_) {}
++  }
++
++  function keepViewSoon() {
++    if (!READ_ONLY && !viewTimer) viewTimer = setTimeout(keepView, 500);
++  }
++
++  function placeView(view) {
++    const { width, height } = dom.viewport.getBoundingClientRect();
++    const camera = { x: width / 2 - view.x * view.z, y: height / 2 - view.y * view.z, z: view.z };
++    const seen = (c) => c.x * view.z + camera.x < width && (c.x + (c.w || 0)) * view.z + camera.x > 0 && c.y * view.z + camera.y < height && (c.y + (c.h || 0)) * view.z + camera.y > 0;
++    if (!state.cards.some(seen)) return false;
++    cancelCameraAnim();
++    state.camera = camera;
++    state.fitted = null;
++    placed = { view, camera: { ...camera } };
++    applyCamera();
++    return true;
++  }
++
++  function openView() {
++    placed = null;
++    if (!READ_ONLY) {
++      let view = null;
++      try {
++        view = safeJsonParse(localStorage.getItem(viewKey()) || "");
++      } catch (_) {}
++      if (view && [view.x, view.y, view.z].every(Number.isFinite) && view.z >= MIN_ZOOM && view.z <= MAX_ZOOM && placeView(view)) return;
++    }
++    fitAll(false);
++  }
++
+   function fitAll(animate = true) {
+     const target = computeFitCamera(state.cards);
+     if (animate) {
+@@ -2955,9 +3017,15 @@
+     });
+   }
+ 
++  // The person's own clicks make them one of the board's agents. On their own page they need no cursor: it would lie over the agent's.
++  function otherAgents() {
++    const own = sanitizeAgentName(state.agentName).toLowerCase();
++    return own ? state.agents.filter((ag) => ag.name.toLowerCase() !== own) : state.agents;
++  }
++
+   function renderPresence() {
+     // 1. Top-right overlapping avatar stack + N live pill
+-    const agents = state.agents;
++    const agents = otherAgents();
+     const count = agents.length;
+ 
+     dom.liveCountPill.classList.toggle("is-hidden", count === 0);
+@@ -2966,20 +3034,15 @@
+ 
+     const avatars = agents.map((ag) => [ag.name, ag.color || agentColorOf(ag.name), ag.status, ag.note]);
+     showEach(dom.agentAvatars, avatars, "button", "agent-avatar", (btn, [name, col, status, note]) => {
++      btn.dataset.agent = name;
+       btn.type = "button";
+       btn.classList.toggle("is-active", Boolean(status && status !== "idle"));
+       btn.style.setProperty("--agent-color", col);
+       setText(btn, (name || "?").trim().charAt(0).toUpperCase() || "?");
+       btn.title = `${name} · ${STATUS_LABELS[status] || status || "idle"}${note ? ` — ${note}` : ""}`;
+       btn.onclick = () => {
+-        const { cardId, cursor } = state.agents.find((a) => a.name === name) || {}; // where it is now
+-        if (cardId && getCard(cardId)) {
+-          focusCard(cardId);
+-          showToast(`Centered on ${name}`, { color: col });
+-        } else if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
+-          focusPoint(cursor.x, cursor.y);
+-          showToast(`Centered on ${name}`, { color: col });
+-        }
++        if (following && following.name === name) stopFollowing();
++        else follow(name, col);
+       };
+     });
+ 
+@@ -3018,7 +3081,10 @@
+         nameSpan.className = "agent-cursor-name";
+         const statusSpan = document.createElement("span");
+         statusSpan.className = "agent-cursor-status";
+-        pill.append(nameSpan, statusSpan);
++        const dots = document.createElement("span");
++        dots.className = "agent-cursor-dots";
++        dots.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
++        pill.append(nameSpan, statusSpan, dots);
+ 
+         inner.append(svg, pill);
+         cursorEl.appendChild(inner);
+@@ -3032,15 +3098,11 @@
+       const arrowPath = cursorEl.querySelector("path");
+       const pill = cursorEl.querySelector(".agent-cursor-pill");
+       const nameSpan = cursorEl.querySelector(".agent-cursor-name");
+-      const statusSpan = cursorEl.querySelector(".agent-cursor-status");
+-      if (!isNews(cursorEl, [col, ag.name, ag.status])) continue;
++      say(cursorEl, ag);
++      if (!isNews(cursorEl, [col, ag.name])) continue;
+       if (arrowPath) arrowPath.setAttribute("fill", col);
+       if (pill) pill.style.backgroundColor = col;
+       if (nameSpan) setText(nameSpan, ag.name);
+-      if (statusSpan) {
+-        const st = STATUS_LABELS[ag.status] || ag.status || "";
+-        setText(statusSpan, st && st !== "idle" ? `· ${st}` : "");
+-      }
+     }
+ 
+     for (const [key, node] of state.cursorDom.entries()) {
+@@ -3051,6 +3113,124 @@
+     }
+     showCursorNames();
+     scaleLabels();
++    keepSaying();
++    keepFollowing();
++  }
++
++  // -------------------------------------------------------------------------
++  // What an agent is at, in a word or two that changes while it works
++  // -------------------------------------------------------------------------
++
++  const SAYS_MS = 6500;
++  // An agent thinks between two calls. When it is not heard of for longer, nobody knows that it still works.
++  const HEARD_MS = 180000;
++  const SAYS = {
++    editing: ["vibing", "doodling", "tomfoolering", "nudging pixels", "picking colours", "cooking", "kerning", "fiddling"],
++    inspecting: ["squinting", "peeking", "pondering", "measuring"],
++    rendering: ["inking", "drawing", "polishing"],
++  };
++  const heard = new Map(); // an agent's name -> { of: what it last was, at: when that came }
++  let sayTimer = 0;
++
++  function saysOf(ag) {
++    const key = ag.name.toLowerCase();
++    const of = JSON.stringify([ag.lastSeenMs, ag.status, ag.note, ag.cardId, ag.cursor]);
++    const last = heard.get(key);
++    // What was there when the page came may be old.
++    if (!last) heard.set(key, { of, at: Math.min(Date.now(), ag.lastSeenMs || Date.now()) });
++    else if (last.of !== of) heard.set(key, { of, at: Date.now() });
++    const words = SAYS[ag.status];
++    if (!words) return ag.status && ag.status !== "idle" ? `· ${STATUS_LABELS[ag.status] || ag.status}` : "";
++    if (Date.now() - heard.get(key).at > HEARD_MS) return "· quiet";
++    const turn = Math.floor(Date.now() / SAYS_MS) + [...key].reduce((sum, ch) => sum + ch.codePointAt(0), 0); // not all agents say the same
++    const own = ag.note && ag.note.length <= 24 ? ag.note : "";
++    return `· ${own && turn % 2 ? own : words[(own ? turn >> 1 : turn) % words.length]}`;
++  }
++
++  // A new word rises into its place while the label grows or shrinks to it. The dots move as long as the agent works.
++  function say(node, ag) {
++    const span = node.querySelector(".agent-cursor-status");
++    const pill = node.querySelector(".agent-cursor-pill");
++    const words = saysOf(ag);
++    node.classList.toggle("is-working", Boolean(SAYS[ag.status]) && words !== "· quiet");
++    if (span.textContent === words) return;
++    const from = span.textContent && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? pill.offsetWidth : 0;
++    setText(span, words);
++    if (!from || !words) return;
++    const how = { duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
++    // Not with transform or opacity: Safari would make a layer for each, and a phone has no memory for those.
++    span.animate([{ top: "7px", color: "transparent" }, { top: "0" }], how);
++    pill.animate([{ width: `${from}px` }, { width: `${pill.offsetWidth}px` }], how);
++  }
++
++  function keepSaying() {
++    const works = otherAgents().some((ag) => SAYS[ag.status]);
++    if (works && !sayTimer) sayTimer = setInterval(sayAgain, SAYS_MS);
++    if (!works && sayTimer) sayTimer = clearInterval(sayTimer) || 0;
++  }
++
++  function sayAgain() {
++    if (document.hidden) return;
++    for (const ag of state.agents) {
++      const node = state.cursorDom.get(ag.name.toLowerCase());
++      if (node) say(node, ag);
++    }
++  }
++
++  // -------------------------------------------------------------------------
++  // Following an agent: the screen goes where it works, until the person moves or presses anything
++  // -------------------------------------------------------------------------
++
++  const FOLLOW_MS = 1200; // at most one move in this time, as an agent can touch many cards at once
++  let following = null; // { name, place, at, timer }
++
++  function follow(name, color) {
++    stopFollowing();
++    following = { name, place: "", at: 0, timer: 0 };
++    keepFollowing();
++    if (following) showToast(`Following ${name}. Move the board to stop`, { color });
++  }
++
++  function stopFollowing() {
++    if (!following) return;
++    clearTimeout(following.timer);
++    following = null;
++    showFollowed();
++  }
++
++  function showFollowed() {
++    for (const btn of dom.agentAvatars.children) {
++      const is = Boolean(following && following.name === btn.dataset.agent);
++      btn.classList.toggle("is-followed", is);
++      btn.setAttribute("aria-pressed", String(is));
++    }
++  }
++
++  function keepFollowing() {
++    showFollowed();
++    if (!following || following.timer) return;
++    const ag = state.agents.find((one) => one.name === following.name);
++    if (!ag) {
++      stopFollowing();
++      return;
++    }
++    const { cursor } = ag;
++    const card = ag.cardId && getCard(ag.cardId);
++    if (!card && !(cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y))) return;
++    const place = card ? `${card.id} ${card.x} ${card.y} ${card.w} ${card.h}` : `${Math.round(cursor.x)} ${Math.round(cursor.y)}`;
++    if (place === following.place) return;
++    const wait = following.at + FOLLOW_MS - Date.now();
++    if (wait > 0) {
++      following.timer = setTimeout(() => {
++        if (!following) return;
++        following.timer = 0;
++        keepFollowing();
++      }, wait);
++      return;
++    }
++    Object.assign(following, { place, at: Date.now() });
++    if (card) focusCard(card.id);
++    else focusPoint(cursor.x, cursor.y);
+   }
+ 
+   // Seen from far, the names of many agents would cover the designs. Then there are only their arrows.
+@@ -3144,6 +3324,7 @@
+       focusCard(cardId, { accountForInspector: true });
+     }
+ 
++    if (!READ_ONLY) loadFonts();
+     await refreshActiveInspect(null);
+   }
+ 
+@@ -3172,13 +3353,18 @@
+     }
+   }
+ 
++  let inspectsAsked = 0;
++  let inspectShown = 0;
+   async function refreshActiveInspect(keepSelector) {
+     const cardId = state.edit.cardId;
+     if (!cardId) return;
+     state.edit.busy = true;
+     try {
++      const asked = ++inspectsAsked;
+       const data = await apiPost("artboard.inspect", { cardId, limit: 400, styles: true });
+       if (state.edit.cardId !== cardId) return;
++      if (asked < inspectShown) return; // a later look at the page came back first
++      inspectShown = asked;
+       state.edit.inspect = data;
+       if (keepSelector && Array.isArray(data.elements)) {
+         state.edit.selectedEl =
+@@ -3247,13 +3433,13 @@
+     for (let i = 0; i < inspect.elements.length; i += 1) {
+       const el = inspect.elements[i];
+       const r = el.rect;
+-      if (!r || r.w <= 0 || r.h <= 0) continue;
+-      if (ax < r.x || ax > r.x + r.w || ay < r.y || ay > r.y + r.h) continue;
+-      const isRoot = el.tag === "html" || el.tag === "body";
+-      if (isRoot) {
++      // The page is everywhere, although it has no height when all in it has a place of its own.
++      if (isRootEl(el)) {
+         fallback = el;
+         continue;
+       }
++      if (!r || r.w <= 0 || r.h <= 0) continue;
++      if (ax < r.x || ax > r.x + r.w || ay < r.y || ay > r.y + r.h) continue;
+       const area = r.w * r.h;
+       if (area < bestArea - 0.5 || (Math.abs(area - bestArea) <= 0.5 && i > bestIdx)) {
+         best = el;
+@@ -3389,6 +3575,7 @@
+             if (inspect && Array.isArray(inspect.elements)) {
+               const found = inspect.elements.find((e) => e.selector === ov.selector);
+               if (found) {
++                endStyle();
+                 state.edit.selectedEl = found;
+                 renderEditOverlay();
+                 renderInspector();
+@@ -3464,20 +3651,12 @@
+     dom.inspH.textContent = String(Math.round(r.h));
+ 
+     const styles = el.styles || {};
+-    dom.inspFontSize.textContent = styles["font-size"] || "—";
+     dom.inspPadding.textContent = styles.padding || "—";
+-
+-    const fg = styles.color || "";
+-    dom.inspColor.textContent = fg || "—";
+-    const safeFg = safeCssColor(fg);
+-    dom.inspColorSwatch.classList.toggle("is-hidden", !safeFg);
+-    if (safeFg) dom.inspColorSwatch.style.backgroundColor = safeFg;
+-
+-    const bg = styles["background-color"] || "";
+-    dom.inspBg.textContent = bg || "—";
+-    const safeBg = safeCssColor(bg);
+-    dom.inspBgSwatch.classList.toggle("is-hidden", !safeBg);
+-    if (safeBg) dom.inspBgSwatch.style.backgroundColor = safeBg;
++    for (const row of dom.inspBody.querySelectorAll("[data-not-root]")) row.classList.toggle("is-hidden", isRootEl(el));
++    dom.inspBold.setAttribute("aria-pressed", String(isBold(styles["font-weight"] || "")));
++    dom.inspItalic.setAttribute("aria-pressed", String(isItalic(styles["font-style"] || "")));
++    for (const field of styleFields) showStyle(field, styles[field.name] || "");
++    showFont(styles["font-family"] || "");
+ 
+     dom.btnInspEditText.disabled = !el.editableText && !el.text;
+   }
+@@ -3496,46 +3675,523 @@
+     });
+   }
+ 
++  // While a change is on its way the person may go on to another element, or to none, and it stays so.
++  const choseOther = (el) => !state.edit.selectedEl || state.edit.selectedEl.selector !== el.selector;
++
+   // Changes one element in its file and keeps the change for undo. `quiet` leaves looking at the
+   // page again to the caller; changes of one `step` are
+-  // undone together, and `more` says that this is not its first.
+-  async function patchElement(cardId, el, patchFields, successToast, { quiet = false, step = null, more = false } = {}) {
++  // undone together, and `more` says that this is not its first. `source` is the file when the caller just read it, and `of` the
++  // revision that `el` was found in when that is not what the panel shows.
++  async function patchElement(cardId, el, patchFields, successToast, { quiet = false, step = null, more = false, source = null, of = null } = {}) {
+     const card = getCard(cardId);
+     if (!card) return null;
+     const inspect = state.edit.cardId === cardId ? state.edit.inspect : null;
+     const body = Object.assign({ cardId, selector: el.selector }, patchFields);
+     try {
+-      const before = await readSource(card);
+-      const revision = (more && card.revision) || (inspect && inspect.revision);
++      const before = source || (await readSource(card));
++      const revision = of || (more && card.revision) || (inspect && inspect.revision);
+       if (revision) body.revision = revision;
+       const out = await apiPost("artboard.patch", body);
++      showRevision(cardId, out.revision); // first, so that the picture does not wait for the file
+       const after = before && out.changed !== false ? await readSource(card) : null;
+       if (after && before.revision === out.previousRevision && after.revision === out.revision) {
+         const last = state.editUndo[state.editUndo.length - 1];
+-        const joins = step && last && last.step === step;
++        // Not when somebody else wrote in between: that is not to be undone.
++        const joins = step && last && last.step === step && last.after === before.revision;
+         const start = joins ? last.before : before.content;
+         if (joins) state.editUndo.pop();
+-        state.editUndo.push({ cardId, step, before: start, change: changeBetween(start, after.content) });
++        if (start !== after.content) state.editUndo.push({ cardId, step, before: start, after: after.revision, change: changeBetween(start, after.content) });
+         if (state.editUndo.length > 50) state.editUndo.shift();
+       }
+       if (out.changed !== false) state.editRedo = [];
+-      showRevision(cardId, out.revision);
+       if (out.warning) {
+         showToast(out.warning, { color: "var(--warn)" });
+       } else if (successToast) {
+         showToast(successToast);
+       }
+       if (!quiet && state.edit.cardId === cardId) {
+-        await refreshActiveInspect(patchFields.visible === false || patchFields.delete ? null : el.selector);
++        await refreshActiveInspect(patchFields.visible === false || patchFields.delete || choseOther(el) ? null : el.selector);
+       }
+       return out;
+     } catch (err) {
+       showToast(err.message || "Patch failed", { color: "var(--danger)" });
+-      if (state.edit.cardId === cardId) await refreshActiveInspect(el.selector);
++      if (state.edit.cardId === cardId) await refreshActiveInspect(choseOther(el) ? null : el.selector);
+       return null;
+     }
+   }
+ 
++  // -------------------------------------------------------------------------
++  // Style fields of the inspector: each writes one property into the element's own `style`
++  // -------------------------------------------------------------------------
++
++  const STYLE_WAIT_MS = 400; // for the next key or the next colour under the mouse
++
++  const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
++  // Any CSS colour as [red, green, blue, opacity 0-1], or null.
++  function colourOf(css) {
++    if (!css || !CSS.supports("color", css)) return null;
++    const plain = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?\s*\)$/.exec(css);
++    if (plain) return [...plain.slice(1, 4).map((n) => Math.min(255, Math.round(Number(n)))), plain[4] === undefined ? 1 : Math.min(1, Number(plain[4]) / (plain[5] ? 100 : 1))];
++    pixel.canvas.width = pixel.canvas.height = 1; // empties it
++    pixel.fillStyle = css;
++    pixel.fillRect(0, 0, 1, 1);
++    const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
++    return [r, g, b, Math.round((a / 255) * 100) / 100];
++  }
++  const hexOf = ([r, g, b]) => `#${[r, g, b].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
++  // Only the design knows which colour these are.
++  const isRelative = (css) => /var\(|currentcolor|inherit|initial|unset|revert/i.test(css);
++  // `near`: as the engine rounds it.
++  const sameColour = (one, other, near = 0) => Boolean(one && other && (one.every((n, i) => Math.abs(n - other[i]) <= (i < 3 ? near : 0.004 + near / 100)) || (!one[3] && !other[3])));
++
++  const pxOf = (value) => {
++    const n = /^(-?[\d.]+)px$/.exec(value.trim());
++    return n ? String(Math.round(Number(n[1]) * 100) / 100) : "";
++  };
++  const styleFields = [
++    { name: "font-size", input: dom.inspFontSize, least: 1 },
++    { name: "color", input: dom.inspColor, pick: dom.inspColorPick },
++    { name: "background-color", input: dom.inspBg, pick: dom.inspBgPick },
++    { name: "border-radius", input: dom.inspRadius, least: 0 },
++  ];
++  // What was entered and is not on its way yet: { field, cardId, el, value, timer }. It belongs to the element it was entered for, whatever is chosen next.
++  let entered = null;
++  // Until a field is left, all its changes are one undo.
++  let styleStep = {};
++  function endStyle() {
++    flushStyle();
++    styleStep = {};
++  }
++
++  function showStyle(field, value) {
++    // Not over what somebody is typing or dragging right now.
++    const el = state.edit.selectedEl;
++    if (entered && entered.field === field && el && entered.el.selector === el.selector && entered.cardId === state.edit.cardId) return;
++    field.input.disabled = READ_ONLY;
++    if (!field.pick) {
++      field.input.value = pxOf(value);
++      field.input.placeholder = field.input.value ? "" : value; // such as 50% or 8px 0px
++      field.input.title = value;
++      return;
++    }
++    const colour = colourOf(value);
++    field.input.value = !colour ? "" : colour[3] === 0 ? "none" : colour[3] === 1 ? hexOf(colour) : `rgba(${colour.join(", ")})`;
++    field.input.title = value;
++    field.pick.disabled = READ_ONLY;
++    field.pick.value = hexOf(colour || [0, 0, 0]);
++    field.pick.parentElement.style.setProperty("--pick", colour ? `rgba(${colour.join(", ")})` : "transparent");
++  }
++
++  function enterStyle(field, value, wait) {
++    const cardId = state.edit.cardId;
++    const el = currentEl();
++    if (READ_ONLY || !cardId || !el) return;
++    if (entered && (entered.field !== field || entered.cardId !== cardId || entered.el.selector !== el.selector)) flushStyle();
++    if (entered) clearTimeout(entered.timer);
++    entered = { field, cardId, el, value, timer: wait === null ? 0 : setTimeout(flushStyle, wait) };
++  }
++
++  function flushStyle() {
++    const one = entered;
++    if (!one) return;
++    entered = null;
++    clearTimeout(one.timer);
++    const value = styleValue(one.field, one.value);
++    if (value === null) {
++      if (one.value.trim()) showToast(`"${one.value.trim().slice(0, 40)}" is not a ${one.field.pick ? "colour" : "size"}`, { color: "var(--warn)" });
++      const now = state.edit.selectedEl;
++      if (now && now.selector === one.el.selector) showStyle(one.field, (now.styles && now.styles[one.field.name]) || "");
++      return;
++    }
++    setStyle(one.cardId, one.el, one.field.name, value);
++  }
++
++  // As it goes into the file, or null.
++  function styleValue(field, entry) {
++    const text = entry.trim();
++    if (!field.pick) {
++      const n = Number(text.replace(/\s*px$/i, "").replace(",", "."));
++      return text && Number.isFinite(n) ? `${Math.min(2000, Math.max(field.least, n))}px` : null;
++    }
++    if (/^(none|transparent)$/i.test(text)) return "transparent";
++    const colour = /^([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(text) ? `#${text}` : text;
++    return colourOf(colour) ? colour : null;
++  }
++
++  // The same for one element at one time, so that each key and each colour that is tried is not an undo of its own.
++  function stepFor(cardId, el, name) {
++    const key = `${cardId} ${el.selector} ${name}`;
++    if (styleStep.key !== key) styleStep = { key };
++    return styleStep;
++  }
++
++  function setStyle(cardId, el, name, value) {
++    const step = stepFor(cardId, el, name);
++    flushNudge();
++    return queueEdit(async () => {
++      const card = getCard(cardId);
++      if (!card) return;
++      const now = state.edit.cardId === cardId && state.edit.selectedEl;
++      const latest = now && now.selector === el.selector ? now : el;
++      const was = (latest.styles && latest.styles[name]) || "";
++      const isColour = name.endsWith("color");
++      const same = isColour ? !isRelative(value) && sameColour(colourOf(was), colourOf(value)) : was === value;
++      const style = { [name]: value };
++      let notice = "";
++      let source = null;
++      if (isColour) {
++        source = await readSource(card);
++        const own = await declaredFor(card, latest, source);
++        if (name === "color") {
++          // Text filled with a gradient shows its own colour only without this.
++          if (own.fill) style["-webkit-text-fill-color"] = value;
++        } else if (own.gradient) style["background-image"] = "none"; // it covers the colour
++        else if (own.picture) notice = "A picture lies over this background colour";
++      }
++      if (same && Object.keys(style).length === 1) {
++        if (state.edit.selectedEl === latest) renderInspector();
++        if (notice) showToast(notice, { color: "var(--warn)" });
++        return;
++      }
++      const out = await patchElement(cardId, latest, { style }, null, { step, source });
++      if (!out || state.edit.cardId !== cardId) return;
++      const after = ((state.edit.inspect && state.edit.inspect.elements) || []).find((e) => e.selector === latest.selector);
++      const got = (after && after.styles && after.styles[name]) || "";
++      const worked = !after || !got || (isColour ? isRelative(value) || sameColour(colourOf(got), colourOf(value), 3) : parseFloat(got) === parseFloat(value));
++      if (!worked) notice = "The design's own rules (!important) win over this change";
++      if (notice) showToast(notice, { color: "var(--warn)" });
++    }).catch((err) => showToast(err.message || "Could not change the style", { color: "var(--danger)" }));
++  }
++
++  // What the design's own CSS says about an element's background and text fill, in <style>, in its files and in the element. A gradient or a
++  // picture counts wherever a rule for this element names it: which rule wins is for the engine to say.
++  async function declaredFor(card, el, source) {
++    const found = { fill: false, gradient: false, picture: false };
++    if (!source) return found;
++    const page = new DOMParser().parseFromString(source.content, "text/html");
++    let node = null;
++    try {
++      node = page.querySelector(el.selector);
++    } catch (_) {}
++    if (!node) return found;
++    const image = (style) => {
++      const value = style.getPropertyValue("background-image") || style.getPropertyValue("background");
++      if (/url\(|image-set\(/i.test(value)) found.picture = true;
++      else if (/gradient\(/i.test(value)) found.gradient = true;
++    };
++    // The fill is inherited.
++    const fill = (style) => {
++      if (style.getPropertyValue("-webkit-text-fill-color")) found.fill = true;
++    };
++    const walk = (rules) => {
++      for (const rule of rules) {
++        if (rule.media && /\bprint\b/.test(rule.media.mediaText)) continue;
++        if (rule.selectorText) {
++          try {
++            if (node.matches(rule.selectorText)) image(rule.style);
++            if (node.closest(rule.selectorText)) fill(rule.style);
++          } catch (_) {}
++        } else if (rule.cssRules) walk(rule.cssRules);
++      }
++    };
++    const sheets = await Promise.all(Array.from(page.querySelectorAll('style, link[rel~="stylesheet" i][href]'), (css) => (css.localName === "style" ? css.textContent : styleFile(card, css.getAttribute("href")))));
++    for (const text of sheets) {
++      const sheet = new CSSStyleSheet();
++      try {
++        sheet.replaceSync(text.replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')[^;]*;/gi, "")); // such a sheet may not have any
++        walk(sheet.cssRules);
++      } catch (_) {}
++    }
++    image(node.style);
++    for (let at = node; at; at = at.parentElement) if (at.style) fill(at.style);
++    return found;
++  }
++
++  // The text of a stylesheet of the design, "" when it is none of the board's files.
++  async function styleFile(card, href) {
++    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return "";
++    try {
++      const { pathname } = new URL(href, `http://board/${card.htmlPath.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/")}`);
++      const path = decodeURIComponent(pathname);
++      return (await apiPost("file.read", { path: card.htmlPath.startsWith("/") ? path : path.slice(1) })).content || "";
++    } catch (_) {
++      return "";
++    }
++  }
++
++  // -------------------------------------------------------------------------
++  // The font of the chosen element
++  // -------------------------------------------------------------------------
++
++  // What is offered besides the fonts of the board. Any other of Google's can be asked for by name.
++  const GOOGLE_FONTS = ["Bebas Neue", "Caveat", "Cormorant Garamond", "DM Sans", "DM Serif Display", "Fraunces", "IBM Plex Mono", "Instrument Serif", "Lora", "Manrope", "Montserrat", "Noto Sans KR", "Oswald", "Playfair Display", "Plus Jakarta Sans", "Poppins", "Space Grotesk", "Work Sans"];
++  const OTHER_FONT = "\u0000other"; // no family has such a name
++  const fonts = { of: null, list: [], asked: null, answered: false, wanted: new Map() };
++
++  const firstFamily = (value) => {
++    const [, quoted, plain] = /^\s*(?:["']([^"']*)["']|([^,]*))/.exec(value) || [];
++    return (quoted || plain || "").trim();
++  };
++  const sameFamily = (one, other) => one.toLowerCase() === other.toLowerCase();
++
++  // The board's own fonts: those that come with it, and those that were added from Google.
++  function loadFonts(again = false) {
++    const of = `${state.board || ""} ${state.project}`;
++    if (fonts.of === of && !again) return fonts.asked;
++    if (fonts.of !== of) Object.assign(fonts, { list: [], answered: false });
++    fonts.of = of;
++    const asked = apiPost("fonts.list", { limit: 2000 }).then(
++      (out) => {
++        if (fonts.asked === asked) Object.assign(fonts, { list: out.fonts || [], answered: true });
++      },
++      () => {
++        if (fonts.asked === asked) Object.assign(fonts, { of: null, answered: true }); // the next look at an element asks again
++      },
++    );
++    fonts.asked = asked;
++    return asked;
++  }
++
++  function showFont(value) {
++    const select = dom.inspFont;
++    select.title = value;
++    const fill = () => {
++      // Not to be opened before all its lines are there: they would change under the finger.
++      select.disabled = READ_ONLY || !fonts.answered;
++      const now = firstFamily(value);
++      const names = [...new Set(fonts.list.map((f) => f.family))];
++      const known = names.find((n) => sameFamily(n, now));
++      const group = (label, families) => {
++        const el = document.createElement("optgroup");
++        el.label = label;
++        el.append(...families.map((n) => new Option(n, n)));
++        return el;
++      };
++      const more = GOOGLE_FONTS.filter((n) => !sameFamily(n, now) && !names.some((had) => sameFamily(had, n)));
++      const key = JSON.stringify([known || now, names, more]);
++      if (select.dataset.key !== key) {
++        // Not each time: that would close the list under somebody's finger.
++        select.dataset.key = key;
++        select.replaceChildren(...(known || !now ? [] : [new Option(now, now)]), group("On this board", names), group("Add from Google", more), new Option("Another Google font\u2026", OTHER_FONT));
++      }
++      select.value = known || now;
++    };
++    fill();
++    if (READ_ONLY) return;
++    const el = state.edit.selectedEl;
++    const { list, answered } = fonts;
++    loadFonts().then(() => {
++      if ((fonts.list !== list || fonts.answered !== answered) && state.edit.selectedEl === el) fill();
++    });
++  }
++
++  // Where a page finds the stylesheet of a font that was added, or "" for a font that needs none. The fonts are the board's, beside the
++  // folders of its projects.
++  function fontLink(card, font) {
++    const css = (font && font.cssPath) || "";
++    if (!css.startsWith("/") || !card.htmlPath.startsWith("/")) return "";
++    const to = css.split("/");
++    const from = card.htmlPath.split("/").slice(0, -1);
++    let same = 0;
++    while (same < from.length && from[same] === to[same]) same += 1;
++    return "../".repeat(from.length - same) + to.slice(same).join("/");
++  }
++
++  // Where a link to `href` goes into a page and what goes there, or null when it is there already.
++  function fontLinkFor(content, href) {
++    const page = new DOMParser().parseFromString(content, "text/html");
++    if (Array.from(page.querySelectorAll('link[rel~="stylesheet" i][href]')).some((link) => link.getAttribute("href") === href)) return null;
++    const tag = `<link rel="stylesheet" href="${href}">\n`;
++    // Comments, styles, titles and what is in quotes (such as an iframe's srcdoc) may speak of a head too.
++    const blank = (text) => " ".repeat(text.length);
++    const plain = content.replace(/<!--[\s\S]*?-->|<(style|script|title)\b(?:"[^"]*"|'[^']*'|[^'">])*>[\s\S]*?<\/\1\s*>|<[a-z!/](?:"[^"]*"|'[^']*'|[^'">])*>/gi, (all, raw) =>
++      raw || all.startsWith("<!--") ? blank(all) : all.replace(/"[^"]*"|'[^']*'/g, blank),
++    );
++    const end = /<\/head\s*>/i.exec(plain);
++    if (end) return { at: end.index, tag };
++    const start = /<head\b[^>]*>/i.exec(plain) || /<html\b[^>]*>/i.exec(plain) || /<!doctype[^>]*>/i.exec(plain);
++    return start ? { at: start.index + start[0].length, tag: `\n${tag}` } : { at: 0, tag };
++  }
++
++  const sameElement = (one, other) => Boolean(one && other && one.selector === other.selector && one.tag === other.tag && one.idAttr === other.idAttr && one.text === other.text);
++
++  // Adds the font to the board when it is not there, then links it in the design, then gives it to the element. The link stays when the
++  // font is undone: it changes nothing by itself, and other elements may use it by then.
++  async function setFont(cardId, el, family) {
++    const { project } = state;
++    const element = `${cardId} ${el.selector}`;
++    const wanted = {};
++    fonts.wanted.set(element, wanted);
++    const isLast = () => fonts.wanted.get(element) === wanted && state.project === project; // a font that is added takes seconds, and another may be chosen meanwhile
++    try {
++      await loadFonts();
++      let font = fonts.list.find((f) => sameFamily(f.family, family));
++      if (!font) {
++        showToast(`Adding ${family}\u2026`);
++        font = await apiPost("font.install", { family }, project);
++        if (state.project === project) await loadFonts(true);
++      }
++      if (!isLast()) return;
++      await flushNudge();
++      await queueEdit(async () => {
++        const card = getCard(cardId);
++        if (!card || !isLast()) return;
++        const source = await readSource(card);
++        if (!source) throw new Error("The design could not be read, so its font is as it was");
++        // The selector may be of another element by now: agents write to the same design.
++        let page = state.edit.cardId === cardId ? state.edit.inspect : null;
++        if (!page || page.revision !== source.revision) page = await apiPost("artboard.inspect", { cardId, limit: 400, styles: true }, project);
++        const latest = (page.elements || []).find((e) => e.selector === el.selector);
++        if (page.revision !== source.revision || !sameElement(el, latest)) {
++          if (state.edit.cardId === cardId) await refreshActiveInspect(choseOther(el) ? null : el.selector);
++          showToast("This design just changed. Choose the font again", { color: "var(--warn)" });
++          return;
++        }
++        if (!isLast()) return;
++        const href = fontLink(card, font);
++        const link = href ? fontLinkFor(source.content, href) : null;
++        let linked = source;
++        if (link) {
++          const content = source.content.slice(0, link.at) + link.tag + source.content.slice(link.at);
++          const out = await apiPost("file.write", { path: card.htmlPath, content }, project);
++          linked = { content, revision: out.revision };
++          // What can be undone stands further down now.
++          for (const { cardId: id, change } of [...state.editUndo, ...state.editRedo]) if (id === cardId && change.at >= link.at) change.at += link.tag.length;
++        }
++        const last = /\bmono\b/i.test(font.family) ? "monospace" : "sans-serif";
++        const out = await patchElement(cardId, latest, { style: { "font-family": `'${font.family}', ${last}` } }, `Font: ${font.family}`, { source: linked, of: linked.revision });
++        if (!out || state.edit.cardId !== cardId) return;
++        const after = ((state.edit.inspect && state.edit.inspect.elements) || []).find((e) => e.selector === latest.selector);
++        const got = after && after.styles && after.styles["font-family"];
++        if (got && !sameFamily(firstFamily(got), font.family)) showToast("The design's own rules (!important) win over this change", { color: "var(--warn)" });
++      });
++    } catch (err) {
++      showToast(err.message || "Could not change the font", { color: "var(--danger)" });
++      renderInspector();
++    } finally {
++      if (fonts.wanted.get(element) === wanted) fonts.wanted.delete(element);
++    }
++  }
++
++  function bindFontField() {
++    const select = dom.inspFont;
++    let keyAt = -Infinity;
++    let waits = null; // { cardId, el }: with the arrow keys on the closed list each step is a change, and the one it ends at is meant
++    const choose = (cardId, el) => {
++      const family = select.value;
++      if (family !== OTHER_FONT) {
++        setFont(cardId, el, family);
++        return;
++      }
++      showFont((el.styles && el.styles["font-family"]) || "");
++      openModal("text", { mode: "font", cardId, el, title: "Add a Google font", label: "Name of the font", submitLabel: "Use this font", placeholder: "Such as Bricolage Grotesque", hint: "The name as Google Fonts writes it." });
++    };
++    const end = () => {
++      const one = waits;
++      waits = null;
++      const now = state.edit.selectedEl;
++      if (one && state.edit.cardId === one.cardId && now && now.selector === one.el.selector) choose(one.cardId, one.el);
++    };
++    select.addEventListener("keydown", (e) => {
++      keyAt = performance.now();
++      if (e.key !== "Enter" || !waits) return;
++      e.preventDefault();
++      end();
++    });
++    select.addEventListener("blur", end);
++    select.addEventListener("change", () => {
++      const cardId = state.edit.cardId;
++      const el = currentEl();
++      if (READ_ONLY || !cardId || !el) return;
++      if (performance.now() - keyAt < 100) {
++        waits = { cardId, el };
++        return;
++      }
++      waits = null;
++      choose(cardId, el);
++      if (select.value !== OTHER_FONT && !state.modal) focusViewport(); // so that undo is a key away
++    });
++  }
++
++  function bindStyleFields() {
++    bindFontField();
++    for (const field of styleFields) {
++      const { input, pick } = field;
++      input.addEventListener("input", () => enterStyle(field, input.value, null));
++      input.addEventListener("change", flushStyle);
++      // A finger cannot put the cursor well: what is typed replaces the number.
++      if (!pick) input.addEventListener("focus", () => setTimeout(() => document.activeElement === input && input.setSelectionRange(0, input.value.length)));
++      input.addEventListener("blur", endStyle);
++      input.addEventListener("keydown", (e) => {
++        if (e.isComposing) return;
++        if (!pick && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
++          e.preventDefault();
++          const now = parseFloat(styleValue(field, input.value) || "");
++          if (!Number.isFinite(now)) return;
++          input.value = String(Math.max(field.least, now + (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : 1)));
++          enterStyle(field, input.value, STYLE_WAIT_MS); // they come many at a time
++          return;
++        }
++        if (e.key !== "Enter" && e.key !== "Escape") return;
++        e.preventDefault();
++        e.stopPropagation(); // Escape is for the field alone
++        if (e.key === "Enter") endStyle();
++        else if (entered && entered.field === field) {
++          clearTimeout(entered.timer);
++          entered = null;
++          const el = state.edit.selectedEl;
++          showStyle(field, (el && el.styles && el.styles[field.name]) || "");
++        }
++        focusViewport();
++      });
++      if (!pick) continue;
++      const picked = () => {
++        const was = colourOf(input.value);
++        const [r, g, b] = colourOf(pick.value);
++        // The browser's field knows no opacity: a see-through colour stays as see-through as it was.
++        const colour = was && was[3] > 0 && was[3] < 1 ? `rgba(${r}, ${g}, ${b}, ${was[3]})` : pick.value;
++        pick.parentElement.style.setProperty("--pick", colour);
++        input.value = colour;
++        enterStyle(field, colour, STYLE_WAIT_MS);
++      };
++      // Chrome says `change` when its window closes, Safari after each step inside it. So both wait for the next one, and
++      // all that is tried until the window is opened again is one undo.
++      pick.addEventListener("input", picked);
++      pick.addEventListener("change", picked);
++      pick.addEventListener("click", endStyle);
++      pick.addEventListener("blur", flushStyle);
++      pick.addEventListener("keydown", (e) => {
++        if (e.key === "Escape") {
++          e.stopPropagation();
++          if (entered && entered.field === field) {
++            clearTimeout(entered.timer);
++            entered = null;
++          }
++          const el = state.edit.selectedEl;
++          showStyle(field, (el && el.styles && el.styles[field.name]) || "");
++          focusViewport();
++        } else if ((e.metaKey || e.ctrlKey) && matchesShortcutKey(e, "z", "KeyZ")) {
++          e.preventDefault();
++          e.stopPropagation();
++          if (!e.repeat) (e.shiftKey ? redoEdit : undoEdit)();
++        }
++      });
++    }
++    dom.inspBgNone.disabled = dom.inspBold.disabled = dom.inspItalic.disabled = READ_ONLY;
++    dom.inspBgNone.addEventListener("click", () => {
++      enterStyle(styleFields[2], "transparent", null);
++      endStyle();
++    });
++    // Enter and Space press the button, and do not edit the text or move the board.
++    for (const button of [dom.inspBgNone, dom.inspBold, dom.inspItalic]) {
++      button.addEventListener("keydown", (e) => {
++        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
++      });
++    }
++    dom.inspBold.addEventListener("click", toggleBold);
++    dom.inspItalic.addEventListener("click", toggleItalic);
++  }
++
+   async function adjustSelectedFontSize(deltaPx) {
+     await patchSelectedElement((el) => {
+       const parsed = parseFloat((el.styles && el.styles["font-size"]) || "16px");
+@@ -3547,6 +4203,8 @@
+   async function duplicateActiveArtboard() {
+     const cardId = state.edit.cardId;
+     if (!cardId) return;
++    flushNudge();
++    await state.editQueue;
+     try {
+       const res = await apiPost("artboard.duplicate", { cardId });
+       showToast("Duplicated artboard");
+@@ -3846,7 +4504,11 @@
+ 
+     dom.errorText.classList.add("is-hidden");
+     try {
+-      if (mode === "elementText") {
++      if (mode === "font") {
++        const { cardId, el } = state.modal;
++        closeModal();
++        await setFont(cardId, el, trimmed.replace(/\s+/g, " ").replace(/["'\\]/g, ""));
++      } else if (mode === "elementText") {
+         closeModal();
+         await patchSelectedElement({ text: val }, "Updated text");
+       } else if (mode === "pinAgent") {
+@@ -4432,6 +5094,7 @@
+         } else if (!g.onActiveArtboard) {
+           // Clicking outside active artboard clears element selection (or exits if already none)
+           if (state.edit.selectedEl) {
++            endStyle();
+             state.edit.selectedEl = null;
+             renderEditOverlay();
+             renderInspector();
+@@ -4655,6 +5318,7 @@
+       end += 1;
+     }
+     return {
++      at: start,
+       lead: before.slice(Math.max(0, start - 80), start),
+       old: before.slice(start, before.length - end),
+       now: after.slice(start, after.length - end),
+@@ -4677,16 +5341,24 @@
+       const { old, now } = entry.change;
+       // With less around it when somebody changed what stood next to it, as long as there is one such place.
+       let place = -1;
++      let exact = false;
+       let lead = "";
+       let tail = "";
+       for (const around of [80, 40, 16, 6]) {
+         lead = entry.change.lead.slice(-around);
+         tail = entry.change.tail.slice(0, around);
++        // Where it was, when it is there: things that look the same can stand in a row.
++        const there = entry.change.at - lead.length;
++        if (there >= 0 && source.content.startsWith(lead + now + tail, there)) {
++          place = there;
++          exact = true;
++          break;
++        }
+         place = source.content.indexOf(lead + now + tail);
+         if (place >= 0) break;
+       }
+       const found = lead + now + tail;
+-      if (place < 0 || source.content.indexOf(found, place + 1) >= 0) {
++      if (place < 0 || (!exact && source.content.indexOf(found, place + 1) >= 0)) {
+         from.splice(at, 1);
+         showToast(`Cannot ${verb}: this part was changed since`, { color: "var(--warn)" });
+         return;
+@@ -4695,7 +5367,7 @@
+         source.content.slice(0, place) + lead + old + tail + source.content.slice(place + found.length);
+       const out = await apiPost("file.write", { path: card.htmlPath, content }, project);
+       from.splice(at, 1);
+-      to.push({ cardId, change: { lead: entry.change.lead, old: now, now: old, tail: entry.change.tail } });
++      to.push({ cardId, change: { at: place + lead.length, lead: entry.change.lead, old: now, now: old, tail: entry.change.tail } });
+       if (state.project !== project) return;
+       showRevision(cardId, out.revision);
+       showToast(verb === "undo" ? "Undone" : "Redone");
+@@ -4762,11 +5434,29 @@
+   }
+ 
+   function selectEl(el) {
++    endStyle();
+     state.edit.selectedEl = el;
+     state.edit.hoverEl = null;
+     renderEditOverlay();
+     renderInspector();
+     syncSelectionToServer();
++    clearTimeout(sheetTimer);
++    // After the time of a second tap, which has to find the element where it was.
++    if (el && window.innerWidth <= 720) sheetTimer = setTimeout(keepAboveSheet, 400);
++  }
++
++  // On a phone the panel comes from below: the chosen element moves up when it is under it.
++  let sheetTimer = 0;
++  function keepAboveSheet() {
++    const el = state.edit.selectedEl;
++    const card = getCard(state.edit.cardId);
++    if (!el || !el.rect || !card || isRootEl(el) || state.gesture || state.modal || document.querySelector(".inline-text")) return;
++    const vp = (state.edit.inspect && state.edit.inspect.viewport) || card.viewport;
++    const box = artboardRectToWorldBox(card, vp, el.rect);
++    const { x, y, z } = state.camera;
++    const free = dom.inspector.getBoundingClientRect().top - dom.viewport.getBoundingClientRect().top - 16;
++    const up = Math.min((box.y + box.h) * z + y - free, box.y * z + y - 90);
++    if (up > 0) animateCameraTo({ x, y: y - up, z });
+   }
+ 
+   // World px per CSS px of the artboard being edited.
+@@ -4804,6 +5494,7 @@
+   }
+ 
+   function flushNudge() {
++    flushStyle();
+     const n = state.nudge;
+     if (!n) return Promise.resolve();
+     clearTimeout(n.timer);
+@@ -4881,8 +5572,10 @@
+     if (!el) return;
+     patchSelectedElement((now) => ({ style: { [name]: isOn((now.styles && now.styles[name]) || "") ? off : on } }));
+   }
+-  const toggleBold = () => toggleStyle("font-weight", "700", "400", (v) => parseInt(v, 10) >= 600 || v === "bold");
+-  const toggleItalic = () => toggleStyle("font-style", "italic", "normal", (v) => v === "italic" || v.startsWith("oblique"));
++  const isBold = (v) => parseInt(v, 10) >= 600 || v === "bold";
++  const isItalic = (v) => v === "italic" || v.startsWith("oblique");
++  const toggleBold = () => toggleStyle("font-weight", "700", "400", isBold);
++  const toggleItalic = () => toggleStyle("font-style", "italic", "normal", isItalic);
+ 
+   function deleteSelectedElement() {
+     const el = currentEl();
+@@ -5347,6 +6040,14 @@
+     });
+   }
+ 
++  // About the element that is chosen, else about the design or picture. False when there is none, or more than one.
++  function askAboutSelected() {
++    if (currentEl()) return openPinAgentModal(), true;
++    const card = getCard(state.edit.cardId || (state.selectedIds.size === 1 ? Array.from(state.selectedIds)[0] : ""));
++    if (!card || (card.kind !== "artboard" && card.kind !== "image")) return false;
++    return openAskAgentModal(card), true;
++  }
++
+   function openRenameModal(card) {
+     openModal("text", {
+       mode: "rename",
+@@ -5371,7 +6072,7 @@
+     const line = `${basename((state.edit.inspect && state.edit.inspect.file) || "")}:${el.line || 0}`;
+     return [
+       el.editableText && ["Edit text", editTextInPlace, "Enter"],
+-      ["Ask an agent about this…", openPinAgentModal, "M"],
++      ["Ask an agent about this…", openPinAgentModal, "A"],
+       null,
+       !root && ["Bold", toggleBold, "⌘B"],
+       !root && ["Italic", toggleItalic, "⌘I"],
+@@ -5391,7 +6092,7 @@
+     return [
+       design && ["Edit design", () => enterArtboardEdit(card.id), "Enter"],
+       note && ["Edit text", () => openEditNoteModal(card), "Enter"],
+-      (design || picture) && ["Ask an agent…", () => openAskAgentModal(card)],
++      (design || picture) && ["Ask an agent…", () => openAskAgentModal(card), "A"],
+       null,
+       !note && ["Rename…", () => openRenameModal(card)],
+       (design || note || picture) && ["Duplicate", () => duplicateCard(card)],
+@@ -5530,6 +6231,7 @@
+     const plain = !mod && !e.altKey;
+     const el = currentEl();
+     const is = (letter, code) => matchesShortcutKey(e, letter, code);
++    if (plain && !e.shiftKey && !e.repeat && is("a", "KeyA")) return askAboutSelected();
+     if (state.edit.cardId) {
+       if (mod && is("z", "KeyZ")) return e.repeat || (e.shiftKey ? redoEdit() : undoEdit()), true;
+       if (!el) return false;
+@@ -5638,6 +6340,7 @@
+       patchSelectedElement({ visible: false }, "Hidden element")
+     );
+     dom.btnInspPin.addEventListener("click", openPinAgentModal);
++    bindStyleFields();
+ 
+     dom.inspSelector.addEventListener("click", () => {
+       const text = dom.inspSelector.textContent;
+@@ -5683,6 +6386,9 @@
+     dom.viewport.addEventListener("pointerup", onViewportPointerUp);
+     dom.viewport.addEventListener("pointercancel", onViewportPointerUp);
+     dom.viewport.addEventListener("wheel", onViewportWheel, { passive: false });
++    window.addEventListener("wheel", stopFollowing, { passive: true, capture: true });
++    window.addEventListener("pointerdown", (e) => e.target.closest?.(".agent-avatar") || stopFollowing(), true);
++    window.addEventListener("keydown", (e) => ["Shift", "Meta", "Control", "Alt", "Tab"].includes(e.key) || e.target.closest?.(".agent-avatar") || stopFollowing(), true);
+ 
+     // Files, paste and the menu
+     window.addEventListener("dragover", onDragOver);
+@@ -5703,6 +6409,7 @@
+     // Keyboard & Window
+     window.addEventListener("keydown", onKeyDown);
+     window.addEventListener("keyup", onKeyUp);
++    window.addEventListener("pagehide", keepView);
+     window.addEventListener("blur", () => {
+       closeMenu();
+       state.spaceDown = false;
+@@ -5715,7 +6422,7 @@
+       state.screen = { width: contentRect.width, height: contentRect.height };
+       const { camera, fitted, cameraAnim, gesture } = state;
+       if (fitted && (cameraAnim || (fitted.x === camera.x && fitted.y === camera.y && fitted.z === camera.z)) && !gesture) fitAll(false);
+-      else applyCamera();
++      else if (!(placed && isCamera(placed.camera) && !gesture && placeView(placed.view))) applyCamera();
+     }).observe(dom.viewport);
+ 
+     // Save health
+@@ -5729,7 +6436,7 @@
+     dom.saveBannerCopy.addEventListener("click", copyUnsavedLayout);
+     dom.saveBannerDiscard.addEventListener("click", dismissSaveHealth);
+     window.addEventListener("beforeunload", (e) => {
+-      if (state.unsaved.size === 0) return;
++      if (state.unsaved.size === 0 && !entered) return;
+       // Positions are kept in localStorage too, but leaving should still be a choice.
+       e.preventDefault();
+       e.returnValue = "";
+diff --git a/pkg/server/web/index.html b/pkg/server/web/index.html
+index c190ceb..a34779d 100644
+--- a/pkg/server/web/index.html
++++ b/pkg/server/web/index.html
+@@ -299,7 +299,7 @@
+           <div id="insp-source" class="insp-source"></div>
+         </div>
+ 
+-        <div class="insp-section">
++        <div class="insp-section insp-layout">
+           <div class="insp-section-label">Layout</div>
+           <div class="geom-grid">
+             <div class="geom-cell">
+@@ -322,28 +322,47 @@
+         </div>
+ 
+         <div class="insp-section">
+-          <div class="insp-section-label">Computed Styles</div>
++          <div class="insp-section-label">Style</div>
+           <div class="style-rows">
+             <div class="style-row">
+-              <span class="style-k">font-size</span>
+-              <span id="insp-font-size" class="style-v">—</span>
++              <label class="style-k" for="insp-font">Font</label>
++              <span class="style-edit">
++                <select id="insp-font" class="style-input style-select"></select>
++              </span>
++            </div>
++            <div class="style-row" data-not-root>
++              <label class="style-k" for="insp-font-size">Text size</label>
++              <span class="style-edit">
++                <button id="insp-bold" class="style-toggle" type="button" title="Bold (⌘B)" aria-label="Bold" aria-pressed="false"><b>B</b></button>
++                <button id="insp-italic" class="style-toggle" type="button" title="Italic (⌘I)" aria-label="Italic" aria-pressed="false"><i>I</i></button>
++                <input id="insp-font-size" class="style-input style-input-number" type="text" inputmode="decimal" autocomplete="off">
++                <span class="style-unit" aria-hidden="true">px</span>
++              </span>
+             </div>
+             <div class="style-row">
+-              <span class="style-k">color</span>
+-              <span class="style-v style-v-color">
+-                <span id="insp-color-swatch" class="color-swatch is-hidden"></span>
+-                <span id="insp-color">—</span>
++              <label class="style-k" for="insp-color">Text colour</label>
++              <span class="style-edit">
++                <span class="style-pick"><input id="insp-color-pick" type="color" title="Choose the text colour" aria-label="Choose the text colour"></span>
++                <input id="insp-color" class="style-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+               </span>
+             </div>
+             <div class="style-row">
+-              <span class="style-k">background</span>
+-              <span class="style-v style-v-color">
+-                <span id="insp-bg-swatch" class="color-swatch is-hidden"></span>
+-                <span id="insp-bg">—</span>
++              <label class="style-k" for="insp-bg">Background</label>
++              <span class="style-edit">
++                <button id="insp-bg-none" class="style-toggle" type="button" title="No background colour" aria-label="No background colour">×</button>
++                <span class="style-pick"><input id="insp-bg-pick" type="color" title="Choose the background colour" aria-label="Choose the background colour"></span>
++                <input id="insp-bg" class="style-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
++              </span>
++            </div>
++            <div class="style-row" data-not-root>
++              <label class="style-k" for="insp-radius">Corners</label>
++              <span class="style-edit">
++                <input id="insp-radius" class="style-input style-input-number" type="text" inputmode="decimal" autocomplete="off">
++                <span class="style-unit" aria-hidden="true">px</span>
+               </span>
+             </div>
+             <div class="style-row">
+-              <span class="style-k">padding</span>
++              <span class="style-k">Padding</span>
+               <span id="insp-padding" class="style-v">—</span>
+             </div>
+           </div>

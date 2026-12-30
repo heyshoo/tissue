@@ -1,0 +1,24 @@
+/* ----- the PDF window ----- */
+[data-look="new"] .modal-card.lk-pdf { max-width: 400px; max-height: 100%; overflow: hidden auto }
+[data-look="new"] .lk-pdf .modal-header { margin-bottom: 4px }
+[data-look="new"] .lk-pdf #pdf-scope-field, [data-look="new"] .lk-pdf #pdf-export-status, [data-look="new"] .lk-pdf .field > :is(.field-label, .field-hint),
+[data-look="new"] .lk-pdf :is(.pdf-mode-badge, .pdf-mode-desc), [data-look="new"] .lk-pdf .modal-footer .modal-close, [data-look="new"] .lk-seg[hidden] { display: none }
+[data-look="new"] .lk-pile { position: relative; height: 132px; transition: scale .32s cubic-bezier(.2, .8, .2, 1) }
+@media (prefers-reduced-motion: reduce) { [data-look="new"] .lk-pile { transition: none } }
+[data-look="new"] .lk-leaf { position: absolute; top: 50%; translate: -50% -50%; border-radius: 6px; background: var(--lk-face); box-shadow: 0 0 0 1px var(--border), 0 6px 16px rgba(14, 30, 25, .18); overflow: hidden }
+[data-look="new"] .lk-leaf img { display: block; max-width: 124px; max-height: 104px; min-width: 40px; min-height: 40px; object-fit: cover; object-position: top }
+[data-look="new"] .lk-pile-count { margin: -6px 0 0; text-align: center; color: var(--lk-soft); font-size: 15px; font-weight: 600 }
+[data-look="new"] .lk-seg { display: flex; flex-direction: row; gap: 4px; padding: 4px; border-radius: 16px; background: var(--lk-well) }
+[data-look="new"] .lk-seg .pdf-mode-option { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-width: 0; height: 44px; padding: 0 8px; border: 0; border-radius: 12px; background: none; box-shadow: none; cursor: pointer; transition: background-color .16s, box-shadow .16s }
+[data-look="new"] .lk-seg .pdf-mode-option:has(input:checked) { background: var(--lk-face); box-shadow: 0 1px 3px rgba(14, 30, 25, .16) }
+[data-look="new"] .lk-seg .pdf-mode-option:has(input:focus-visible) { outline: 2px solid var(--lk-you); outline-offset: -2px }
+[data-look="new"] .lk-seg input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer }
+[data-look="new"] .lk-seg .pdf-mode-name { font-size: 15px; font-weight: 600; color: var(--lk-soft); white-space: nowrap }
+[data-look="new"] .lk-seg .pdf-mode-option:has(input:checked) .pdf-mode-name { color: var(--lk-ink) }
+[data-look="new"] .lk-kinds .pdf-mode-option { flex-direction: column; gap: 2px; height: 84px }
+[data-look="new"] .lk-kinds .pdf-mode-body { gap: 0 }
+[data-look="new"] .lk-kind { display: block; height: 40px; color: var(--lk-soft); transition: color .16s }
+[data-look="new"] .lk-kinds .pdf-mode-option:has(input:checked) .lk-kind { color: var(--lk-you) }
+[data-look="new"] .lk-pdf-about { margin: 2px 0 0; min-height: 20px; text-align: center; color: var(--lk-soft); font-size: 14px; line-height: 20px }
+[data-look="new"] .lk-pdf .modal-footer { margin-top: 0 }
+[data-look="new"] .lk-pdf #btn-pdf-submit { width: 100%; min-height: 48px; font-size: 16px }

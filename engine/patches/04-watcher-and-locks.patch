@@ -1,0 +1,362 @@
+# The threads and locks that a wasm build cannot have. The lock changes in WorkspaceWatcher.rescan, rest, hang, call, stop, stopped,
+# take_rescan, sweep and listen are not needed to link: they only make the module 24 KB smaller. Drop them first when they stop applying.
+diff --git a/pkg/lone/lone.blood b/pkg/lone/lone.blood
+new file mode 100644
+index 0000000..7fe99c4
+--- /dev/null
++++ b/pkg/lone/lone.blood
+@@ -0,0 +1,13 @@
++namespace lone
++
++/// What `std.sync.Shared.try_with_mutex` answered: always something where nobody else can hold the lock. Entering the same one
++/// twice stops the program, as `with_mutex` does. That one does not link for wasm.
++pub fn sure<R: ?Discard>(move got: Option<R>) -> R {
++    match move got {
++        .Some(out) => move out
++        .None => {
++            assert false
++            sure<R>(.None)
++        }
++    }
++}
+diff --git a/pkg/lone/package.blood b/pkg/lone/package.blood
+new file mode 100644
+index 0000000..9c1be49
+--- /dev/null
++++ b/pkg/lone/package.blood
+@@ -0,0 +1,5 @@
++/// `lone`: locks of `std.sync` for a program of one thread. A wait for one reaches `pthread_self`, so it does not link for wasm.
++Package {
++    name: "lone"
++    version: "0.1.0"
++}
+diff --git a/pkg/watcher/guard.blood b/pkg/watcher/guard.blood
+index 5b47293..6d16dc9 100644
+--- a/pkg/watcher/guard.blood
++++ b/pkg/watcher/guard.blood
+@@ -68,7 +68,7 @@ pub fn SelfWriteGuard.mark_self_write_hash(g: SelfWriteGuard, path: str, sha256:
+     let hash: str = lower_ascii(sha256)
+     let now: u64 = std.sys.Clock.now()
+     let ttl: u64 = g.ttl_ns
+-    std.sync.Shared.with_mutex(g.marks, { mut m => add_mark(mut m, key, hash, now, ttl) })
++    lone.sure(std.sync.Shared.try_with_mutex(g.marks, { mut m => add_mark(mut m, key, hash, now, ttl) }))
+ }
+ 
+ /// Whether `path` currently holding content `current_sha256` is one of our own unexpired writes.
+@@ -77,20 +77,20 @@ pub fn SelfWriteGuard.is_self_write(g: SelfWriteGuard, path: str, current_sha256
+     let hash: str = lower_ascii(current_sha256)
+     let now: u64 = std.sys.Clock.now()
+     let ttl: u64 = g.ttl_ns
+-    std.sync.Shared.with_mutex(g.marks, { mut m => has_mark(mut m, key, hash, now, ttl) })
++    lone.sure(std.sync.Shared.try_with_mutex(g.marks, { mut m => has_mark(mut m, key, hash, now, ttl) }))
+ }
+ 
+ /// Drops every mark for `path`.
+ pub fn SelfWriteGuard.forget(g: SelfWriteGuard, path: str) needs { std.sys.Fs } {
+     let key: str = guard_key(path)
+-    std.sync.Shared.with_mutex(g.marks, { mut m =>
++    lone.sure(std.sync.Shared.try_with_mutex(g.marks, { mut m =>
+         let _ = m.by_path.remove(key)
+-    })
++    }))
+ }
+ 
+ /// Drops all marks.
+ pub fn SelfWriteGuard.clear(g: SelfWriteGuard) {
+-    std.sync.Shared.with_mutex(g.marks, { mut m => m.by_path = Map.new() })
++    lone.sure(std.sync.Shared.try_with_mutex(g.marks, { mut m => m.by_path = Map.new() }))
+ }
+ 
+ priv fn prune(mut m: Marks, now: u64, ttl: u64) {
+diff --git a/pkg/watcher/package.blood b/pkg/watcher/package.blood
+index 70517c5..17e8dba 100644
+--- a/pkg/watcher/package.blood
++++ b/pkg/watcher/package.blood
+@@ -10,6 +10,7 @@ Package {
+     }
+     test_caps: [.Env]
+     deps: [
++        Dep { name: "lone" }
+         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+     ]
+ }
+diff --git a/pkg/watcher/watcher.blood b/pkg/watcher/watcher.blood
+index 6cf35db..d12e7b1 100644
+--- a/pkg/watcher/watcher.blood
++++ b/pkg/watcher/watcher.blood
+@@ -60,6 +60,10 @@ priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
+     }
+ }
+ 
++/// Tells two versions of an asset apart without reading it: a board that wakes up would else read all its pictures.
++/// Empty for a file that is not there.
++priv fn Stamp.mark(s: Stamp) -> str { if s.there { "${s.len}@${s.modified}" } else { "" } }
++
+ priv enum FileRead {
+     Present { bytes: Vec<u8> },
+     Missing,
+@@ -84,7 +88,7 @@ priv struct State {
+     priv artboards: Map<str, DiscoveredArtboard>,
+     /// Artboard -> every local file it depends on (transitively through stylesheets).
+     priv deps: Map<str, Vec<str>>,
+-    /// Referenced asset -> last seen SHA-256 (empty = known to be missing).
++    /// Referenced asset -> its last seen [[Stamp.mark]] (empty = known to be missing).
+     priv assets: Map<str, str>,
+     /// Artboard or asset -> what the file looked like just before it was last read.
+     priv stamps: Map<str, Stamp>,
+@@ -170,11 +174,9 @@ priv fn State.sync_assets(mut s: State) needs { std.sys.Fs } {
+     s.stamps = stamps
+     for path in referenced.items_view() {
+         if !s.assets.contains(path.clone()) {
+-            s.stamps.insert(path.clone(), stamp_of(path))
+-            let hash: str = match read_regular_file(path) {
+-                .Present { bytes } => sha256_hex(bytes),
+-                _ => "",
+-            }
++            let stamp: Stamp = stamp_of(path)
++            s.stamps.insert(path.clone(), stamp)
++            let hash: str = stamp.mark()
+             s.assets.insert(path.clone(), hash)
+         }
+     }
+@@ -326,12 +328,9 @@ priv fn State.reconcile_artboard(mut s: State, guard: SelfWriteGuard, path: str,
+ }
+ 
+ priv fn State.reconcile_asset(mut s: State, guard: SelfWriteGuard, path: str, mut out: Vec<WatchEvent>) needs { std.sys.Fs, std.sys.Clock } {
+-    s.stamps.insert(path.clone(), stamp_of(path))
+-    let current: str = match read_regular_file(path) {
+-        .Present { bytes } => sha256_hex(bytes),
+-        .Missing => "",
+-        .Unreadable => return,
+-    }
++    let stamp: Stamp = stamp_of(path)
++    s.stamps.insert(path.clone(), stamp)
++    let current: str = stamp.mark()
+     let previous: Option<str> = s.assets.lookup(path.clone())
+     s.assets.insert(path.clone(), current.clone())
+     // First sighting (newly referenced) is the baseline, not a change.
+@@ -410,7 +409,6 @@ priv fn State.refreshed(s: State, event: WatchEvent) -> WatchEvent {
+ 
+ /// The producing side of every subscription, plus what other threads ask the loop to do.
+ priv struct Hub {
+-    priv sinks: Vec<std.sync.Sink<WatchEvent>>,
+     priv rescan: bool,
+     priv stopped: bool,
+     priv resting: bool,
+@@ -418,23 +416,8 @@ priv struct Hub {
+     priv waker: Option<std.sys.Waker>,
+ }
+ 
+-priv fn Hub.publish(mut h: Hub, events: Vec<WatchEvent>) {
+-    for event in events {
+-        for i in 0..h.sinks.len() {
+-            // Only a subscriber that released its channel refuses an unbounded queue.
+-            match h.sinks[i].try_send(event.clone()) {
+-                .Ok(_) => {},
+-                .Err(_) => {},
+-            }
+-        }
+-    }
+-}
+-
+ priv fn Hub.close_all(mut h: Hub) {
+     h.stopped = true
+-    for i in 0..h.sinks.len() {
+-        std.sync.Sink.close(h.sinks[i])
+-    }
+ }
+ 
+ /// Live, debounced view of the artboards and assets under a workspace root.
+@@ -472,7 +455,7 @@ pub fn WorkspaceWatcher.start(root: str) -> WorkspaceWatcher needs { std.sys.Fs
+     WorkspaceWatcher {
+         root: canonical,
+         state: std.sync.Shared.new_mutex(state),
+-        hub: std.sync.Shared.new_mutex(Hub { sinks: Vec.new_linear<std.sync.Sink<WatchEvent>>(), rescan: false, stopped: false, resting: false, waker: .None }),
++        hub: std.sync.Shared.new_mutex(Hub { rescan: false, stopped: false, resting: false, waker: .None }),
+         guard: SelfWriteGuard.new(),
+     }
+ }
+@@ -496,24 +479,8 @@ pub fn WorkspaceWatcher.close(move w: WorkspaceWatcher) {
+ }
+ 
+ priv fn release_hub(move h: Hub) {
+-    let Hub { sinks, rescan: _, stopped: _, resting: _, waker } = move h
++    let Hub { rescan: _, stopped: _, resting: _, waker } = move h
+     if move waker is .Some(w) { std.sys.Waker.release(move w) }
+-    std.Vec.drain_with(move sinks, { move sink => std.sync.Sink.release(move sink) })
+-}
+-
+-/// A new channel carrying every later event. It is unbounded, so nothing is dropped; it closes
+-/// (`recv` fails `ChannelClosed`) once the watcher stops. Release it with
+-/// `std.sync.Channel.release` when done.
+-pub fn WorkspaceWatcher.subscribe(w: WorkspaceWatcher) -> std.sync.Channel<WatchEvent> {
+-    let events: std.sync.Channel<WatchEvent> = std.sync.Channel.new(0)
+-    let sink: std.sync.Sink<WatchEvent> = events.sink()
+-    std.sync.Shared.with_mutex(w.hub, { mut h => add_sink(mut h, move sink) })
+-    events
+-}
+-
+-priv fn add_sink(mut h: Hub, move sink: std.sync.Sink<WatchEvent>) {
+-    if h.stopped { std.sync.Sink.close(sink) }
+-    h.sinks.push_linear(move sink)
+ }
+ 
+ /// Shared handle to the guard consulted before emitting events; release it when done.
+@@ -529,25 +496,25 @@ pub fn WorkspaceWatcher.mark_self_write(w: WorkspaceWatcher, path: str, content:
+ 
+ /// Current artboards in deck order.
+ pub fn WorkspaceWatcher.artboards(w: WorkspaceWatcher) -> Vec<DiscoveredArtboard> {
+-    std.sync.Shared.with_mutex(w.state, { mut s => s.sorted_artboards() })
++    lone.sure(std.sync.Shared.try_with_mutex(w.state, { mut s => s.sorted_artboards() }))
+ }
+ 
+ /// Artboards (in deck order) that depend on `asset` (relative paths resolve against the root).
+ pub fn WorkspaceWatcher.dependents_of(w: WorkspaceWatcher, asset: str) -> Vec<str> {
+     let wanted: str = w.resolve(asset)
+-    std.sync.Shared.with_mutex(w.state, { mut s => s.dependents(wanted) })
++    lone.sure(std.sync.Shared.try_with_mutex(w.state, { mut s => s.dependents(wanted) }))
+ }
+ 
+ /// Asks the loop to re-scan the whole workspace and emit whatever changed.
+ pub fn WorkspaceWatcher.rescan(w: WorkspaceWatcher) {
+-    std.sync.Shared.with_mutex(w.hub, { mut h => h.rescan = true })
++    lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => h.rescan = true }))
+     w.call()
+ }
+ 
+ /// Whether nobody looks at the board. When somebody does again, the workspace is looked over at once
+ /// unless it just was.
+ pub fn WorkspaceWatcher.rest(w: WorkspaceWatcher, resting: bool) {
+-    if std.sync.Shared.with_mutex(w.hub, { mut h => std.mem.replace<bool>(mut h.resting, resting) }) != resting { w.call() }
++    if lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => std.mem.replace<bool>(mut h.resting, resting) })) != resting { w.call() }
+ }
+ 
+ /// How often to look for changes that no notification came for.
+@@ -558,13 +525,13 @@ fn WorkspaceWatcher.pace(w: WorkspaceWatcher) -> u64 {
+ 
+ /// What [[watcher.WorkspaceWatcher.call]] wakes from now on.
+ priv fn WorkspaceWatcher.hang(w: WorkspaceWatcher, move waker: Option<std.sys.Waker>) {
+-    let old: Option<std.sys.Waker> = std.sync.Shared.with_mutex(w.hub, { mut h => std.mem.replace(mut h.waker, move waker) })
++    let old: Option<std.sys.Waker> = lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => std.mem.replace(mut h.waker, move waker) }))
+     if move old is .Some(k) { std.sys.Waker.release(move k) }
+ }
+ 
+ /// Has the loop see what it was asked. Woken after the lock, as Blood wants it.
+ priv fn WorkspaceWatcher.call(w: WorkspaceWatcher) {
+-    let waker: Option<std.sys.Waker> = std.sync.Shared.with_mutex(w.hub, { mut h => if h.waker is .Some(k) { .Some(k.share()) } else { .None } })
++    let waker: Option<std.sys.Waker> = lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => if h.waker is .Some(k) { .Some(k.share()) } else { .None } }))
+     if move waker is .Some(k) {
+         k.wake()
+         std.sys.Waker.release(move k)
+@@ -573,7 +540,7 @@ priv fn WorkspaceWatcher.call(w: WorkspaceWatcher) {
+ 
+ /// Ends [[watcher.WorkspaceWatcher.run]] and closes every subscription.
+ pub fn WorkspaceWatcher.stop(w: WorkspaceWatcher) {
+-    std.sync.Shared.with_mutex(w.hub, { mut h => h.close_all() })
++    lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => h.close_all() }))
+     w.call()
+ }
+ 
+@@ -585,23 +552,39 @@ priv fn WorkspaceWatcher.resolve(w: WorkspaceWatcher, path: str) -> str {
+ }
+ 
+ priv fn WorkspaceWatcher.stopped(w: WorkspaceWatcher) -> bool {
+-    std.sync.Shared.with_mutex(w.hub, { mut h => h.stopped })
++    lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => h.stopped }))
+ }
+ 
+ priv fn WorkspaceWatcher.take_rescan(w: WorkspaceWatcher) -> bool {
+-    std.sync.Shared.with_mutex(w.hub, { mut h => std.mem.replace<bool>(mut h.rescan, false) })
++    lone.sure(std.sync.Shared.try_with_mutex(w.hub, { mut h => std.mem.replace<bool>(mut h.rescan, false) }))
+ }
+ 
+ priv fn WorkspaceWatcher.process(w: WorkspaceWatcher, paths: Set<str>, rescan: bool) needs { std.sys.Fs, std.sys.Clock } {
+-    let events: Vec<WatchEvent> = std.sync.Shared.with_mutex(w.state, { mut s => s.apply(w.guard, paths, rescan) })
+-    if events.is_empty() { return }
+-    std.sync.Shared.with_mutex(w.hub, { mut h => h.publish(events) })
++    // Nobody listens: in wasm it is [[watcher.WorkspaceWatcher.notice]] that tells
++    let _ = std.sync.Shared.with_mutex(w.state, { mut s => s.apply(w.guard, paths, rescan) })
++}
++
++/// For a host that says which files changed: what the changes of `paths` (canonical ones) mean for the artboards. Unlike the loop this also tells of new artboards
++/// and of assets that the canvas wrote itself: nobody else does. Of an artboard it knew, only what others wrote.
++pub fn WorkspaceWatcher.notice(w: WorkspaceWatcher, paths: Vec<str>) -> Vec<WatchEvent> needs { std.sys.Fs, std.sys.Clock } {
++    lone.sure(std.sync.Shared.try_with_mutex(w.state, { mut s => noticed(mut s, w.guard, paths) }))
++}
++
++priv fn noticed(mut s: State, guard: SelfWriteGuard, paths: Vec<str>) -> Vec<WatchEvent> needs { std.sys.Fs, std.sys.Clock } {
++    let batch: Set<str> = Set.new()
++    for path in paths {
++        let _ = batch.insert(path.clone())
++        if !s.artboards.contains(path.clone()) { guard.forget(path) }
++        // As long as before and in the same millisecond, it would pass for unchanged
++        if s.assets.contains(path.clone()) { s.assets.insert(path.clone(), "?") }
++    }
++    s.apply(guard, batch, false)
+ }
+ 
+ /// Handles whatever changed without a notification, and returns how long looking took.
+ fn WorkspaceWatcher.sweep(w: WorkspaceWatcher) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+     let started: u64 = std.sys.Clock.now()
+-    let paths: Set<str> = std.sync.Shared.with_mutex(w.state, { mut s => s.unnoticed() })
++    let paths: Set<str> = lone.sure(std.sync.Shared.try_with_mutex(w.state, { mut s => s.unnoticed() }))
+     let took: u64 = std.sys.Clock.now() - started
+     if paths.len() > 0 { w.process(paths, false) }
+     took
+@@ -634,12 +617,12 @@ priv fn WorkspaceWatcher.listen(w: WorkspaceWatcher, mut bell: Bell) -> bool nee
+     if !(std.os.target() is .Linux) { return false }
+     let dirs: Set<str> = Set.new()
+     for dir in collect_directories(w.root) { let _ = dirs.insert(dir.clone()) }
+-    std.sync.Shared.with_mutex(w.state, { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(w.state, { mut s =>
+         for asset in s.assets.keys_view() {
+             let dir: str = parent_path(asset)
+             if path_starts_with(dir, w.root) { let _ = dirs.insert(dir) }
+         }
+-    })
++    }))
+     bell.follow(dirs)
+ }
+ 
+diff --git a/pkg/web/exchange.blood b/pkg/web/exchange.blood
+index 23d3e29..02f016a 100644
+--- a/pkg/web/exchange.blood
++++ b/pkg/web/exchange.blood
+@@ -35,7 +35,7 @@ pub fn Stop.share(s: Stop) -> Stop {
+ pub fn Stop.stop(s: Stop) {
+     std.sync.Shared.with(s.flag, { f => f.notify_all() })
+     // Rung outside the lock.
+-    let due = std.sync.Shared.with_mutex(s.bells) { mut b => shared_wakers(b.hung) }
++    let due = lone.sure(std.sync.Shared.try_with_mutex(s.bells) { mut b => shared_wakers(b.hung) })
+     Vec.drain_with(move due, { move w => { w.wake(); std.sys.Waker.release(move w) } })
+ }
+ 
+@@ -54,7 +54,7 @@ pub fn Stop.wait(s: Stop, ns: u64) -> bool { std.sync.Shared.with(s.flag, { f =>
+ 
+ /// Rings `waker` at the stop, or now if that has been, until [[web.Stop.unhang]] with the number answered.
+ pub fn Stop.hang(s: Stop, move waker: std.sys.Waker) -> u64 {
+-    let id = std.sync.Shared.with_mutex(s.bells) { mut b => hang_bell(mut b, waker.share()) }
++    let id = lone.sure(std.sync.Shared.try_with_mutex(s.bells) { mut b => hang_bell(mut b, waker.share()) })
+     if s.is_stopped() { waker.wake() }
+     std.sys.Waker.release(move waker)
+     id
+@@ -67,7 +67,7 @@ priv fn hang_bell(mut b: Bells, move waker: std.sys.Waker) -> u64 {
+ }
+ 
+ pub fn Stop.unhang(s: Stop, id: u64) {
+-    let gone = std.sync.Shared.with_mutex(s.bells) { mut b => take_bell(mut b, id) }
++    let gone = lone.sure(std.sync.Shared.try_with_mutex(s.bells) { mut b => take_bell(mut b, id) })
+     if move gone is .Some(bell) { drop_bell(move bell) }
+ }
+ 
+diff --git a/pkg/web/package.blood b/pkg/web/package.blood
+index e905b53..d17011c 100644
+--- a/pkg/web/package.blood
++++ b/pkg/web/package.blood
+@@ -5,5 +5,5 @@ Package {
+     caps: [.Clock, .Net, .Scheduler]
+     ffi: Ffi {}
+     test_caps: [.Env]
+-    deps: []
++    deps: [Dep { name: "lone" }]
+ }

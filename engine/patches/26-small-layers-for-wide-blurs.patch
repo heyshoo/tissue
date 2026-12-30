@@ -1,0 +1,328 @@
+diff --git a/pkg/ras/layer.blood b/pkg/ras/layer.blood
+index 11035c6..ca38342 100644
+--- a/pkg/ras/layer.blood
++++ b/pkg/ras/layer.blood
+@@ -14,6 +14,8 @@ priv struct Layer {
+     from_dev: gfx.Matrix = gfx.IDENTITY
+     /// What its picture goes through first.
+     filter: gfx.Filter = gfx.NO_FILTER
++    /// How much smaller it is than what it is drawn on: `coarse_by`.
++    small: Small = Small {}
+ }
+ 
+ /// Whether nothing comes of `p` whatever is drawn: SkPaint::nothingToDraw
+@@ -51,7 +53,8 @@ priv fn open_layer(mut c: Canvas, bounds: Option<gfx.Rect>, move p: gfx.Paint, f
+     // What only hands on its source is no filter to Skia, and the layer begins empty
+     let under = if backdrop.is_none() { false } else { graph_of(mut f.tool, st, backdrop).end != 0 }
+     let known: Option<gfx.Rect> = if under || (plain && (tint_fills(mut c, p.color_filter) || blend_fills(p.blend))) { .None } else { bounds }
+-    let .Some((map, box0)) = layer_place(filter, g, plain, c.m, at, known) else {
++    let small = if !plain && !under { coarse_by(mut g, c.m) } else { Small {} }
++    let .Some((map, box0)) = layer_place(filter, g, plain, c.m, at, known, small) else {
+         give_fx(mut c, move f)
+         return shut(mut c)
+     }
+@@ -60,8 +63,10 @@ priv fn open_layer(mut c: Canvas, bounds: Option<gfx.Rect>, move p: gfx.Paint, f
+         if !plain {
+             // It may make something of nothing
+             // Skia looks for the place again then, not knowing what is drawn
+-            if layer_place(filter, g, false, c.m, at, .None) is .Some((all, _)) {
+-                put_filtered(mut c, mut f, st, filter, g, Task { map: all, want: map_box(all.back, at), src: Shot {} }, p)
++            // `coarse_by` may have moved the crops in `g`
++            let h = graph_of(mut f.tool, st, filter)
++            if layer_place(filter, h, false, c.m, at, .None, Small {}) is .Some((all, _)) {
++                put_filtered(mut c, mut f, st, filter, h, Task { map: all, want: map_box(all.back, at), src: Shot {} }, p)
+             }
+             sweep(mut f)
+         }
+@@ -79,7 +84,7 @@ priv fn open_layer(mut c: Canvas, bounds: Option<gfx.Rect>, move p: gfx.Paint, f
+     let all = size_box(box)
+     let o = Layer {
+         depth: c.saves.len(), dev: take_bitmap(mut c.spare, all.r, all.b), clip: box_clip(if plain { all } else { all.outset(-1, -1) }), to_dev: c.to_dev, paint: move p,
+-        from_dev: c.from_dev, filter: if plain { gfx.NO_FILTER } else { filter.clone() },
++        from_dev: c.from_dev, filter: if plain { gfx.NO_FILTER } else { filter.clone() }, small,
+     }
+     std.mem.swap(mut o.dev, mut c.dev)
+     std.mem.swap(mut o.clip, mut c.blit.rc)
+@@ -173,7 +178,7 @@ priv fn invert44_deep(m: gfx.Matrix) -> Option<gfx.Matrix> {
+ }
+ /// Where a layer for some filter lies and how large it has to be to fill `out`, a part of the canvas
+ /// whose matrix is `m`: get_layer_mapping_and_bounds.
+-priv fn layer_place(f: gfx.Filter, g: Graph, plain: bool, m: gfx.Matrix, out: gfx.IRect, content: Option<gfx.Rect>) -> Option<(Mapping, gfx.IRect)> {
++priv fn layer_place(f: gfx.Filter, g: Graph, plain: bool, m: gfx.Matrix, out: gfx.IRect, content: Option<gfx.Rect>, small: Small) -> Option<(Mapping, gfx.IRect)> {
+     if !m.is_finite() || invert44(m) is .None { return .None }
+     let any = g.end == 0 || g.nodes[g.end.to_u64() - 1].any
+     let map = Mapping { m }
+@@ -185,6 +190,13 @@ priv fn layer_place(f: gfx.Filter, g: Graph, plain: bool, m: gfx.Matrix, out: gf
+         let .Some(i) = invert44(map.out) else { return .None }
+         map.back = i
+     }
++    if small.x != 1.0 || small.y != 1.0 {
++        let k = gfx.Matrix.scale(small.x, small.y)
++        map.m = concat44(k, map.m)
++        map.back = concat44(k, map.back)
++        map.out = concat44(map.out, gfx.Matrix.scale(1.0 / small.x, 1.0 / small.y))
++        map.rim = RIM
++    }
+     let most = imax(pin_i64(2 * std.num.max(out.width().to_i64(), out.height().to_i64())), 2048)
+     let box = if plain {
+         let b = map_box(map.back, out)
+@@ -214,7 +226,7 @@ priv fn layer_place(f: gfx.Filter, g: Graph, plain: bool, m: gfx.Matrix, out: gf
+ }
+ /// SkImageFilter_Base::getInputBounds
+ priv fn layer_needs(f: gfx.Filter, g: Graph, map: Mapping, out: gfx.IRect, content: Option<gfx.Rect>) -> gfx.IRect {
+-    let want = map_box(map.back, out)
++    let want = map_box(map.back, out).outset(map.rim, map.rim)
+     let known: Option<gfx.IRect> = if content is .Some(r) { .Some(snug_out(map_area(map.m, r))) } else { .None }
+     needs(f, g, map, want, reaches(f, g, map, known))
+ }
+@@ -244,7 +256,7 @@ priv fn filter_image(mut c: Canvas, i: gfx.Image, src: gfx.Rect, dst: gfx.Rect,
+         return false
+     }
+     if graph_fills(g) || !out_of_sight(c, fast_reach(p.filter, g, dst)) {
+-        if layer_place(p.filter, g, false, c.m, out, .Some(dst)) is .Some((map, need)) {
++        if layer_place(p.filter, g, false, c.m, out, .Some(dst), Small {}) is .Some((map, need)) {
+             let t = Task { map, want: need, src: Shot {} }
+             let s = veiled(mut f, t, image_shot(mut f, st, t, i, src, dst, sampling), p)
+             t = Task { map, want: map_box(map.back, out), src: s }
+@@ -259,7 +271,8 @@ priv fn filter_image(mut c: Canvas, i: gfx.Image, src: gfx.Rect, dst: gfx.Rect,
+ priv fn put_backdrop(mut c: Canvas, mut o: Layer, mut f: Fx, st: Store, k: gfx.Filter) {
+     let g = graph_of(mut f.tool, st, k)
+     let out = c.blit.rc.box
+-    let .Some((map, need)) = layer_place(k, g, g.end == 0, c.m, out, .None) else { return }
++    let small = coarse_by(mut g, c.m)
++    let .Some((map, need)) = layer_place(k, g, g.end == 0, c.m, out, .None, small) else { return }
+     let t = Task { map, want: need, src: Shot {} }
+     if !hollow(need) {
+         let .Some(i) = invert44(concat44(o.to_dev, c.world)) else { return }
+@@ -278,10 +291,13 @@ priv fn put_backdrop(mut c: Canvas, mut o: Layer, mut f: Fx, st: Store, k: gfx.F
+         } else {
+             let s = shot_at(img, part, part.l, part.t, E_UNKNOWN)
+             let e = cropped(mut f, Task { want: d, ..t }, s, s.area, gfx.TILE_CLAMP)
++            if map.rim > 0 { e = rescaled(mut f, Task { want: d, ..t }, e, pt(small.x, small.y)) }
+             t.src = moved(mut f, t, e, m, gfx.LINEAR)
+         }
+-        t.want = map_box(map.back, out)
++        t.want = map_box(map.back, out).outset(map.rim, map.rim)
++        let cut = cut_to_region(mut c, small)
+         put_filtered(mut c, mut f, st, k, g, t, gfx.Paint.fill(gfx.BLACK))
++        if cut { c.restore(st) }
+     } else {
+         t.want = map_box(map.back, out)
+         put_filtered(mut c, mut f, st, k, g, t, gfx.Paint.fill(gfx.BLACK))
+@@ -319,12 +335,19 @@ priv fn close_layer(mut c: Canvas, st: Store) {
+         o.dev.px = []
+         let all = gfx.IRect { l: 0, t: 0, r: w, b: h }
+         let img = f.st.image_of_bytes(w, h, PREMULTIPLIED, move bytes)
+-        let map = Mapping { m: concat44(to_layer, c.world), out: concat44(c.to_dev, from_layer), back: concat44(to_layer, c.from_dev) }
++        let small = o.small
++        if small.x != 1.0 || small.y != 1.0 { small = coarse_by(mut g, concat44(c.to_dev, c.world)) }
++        let map = Mapping { m: concat44(to_layer, c.world), out: concat44(c.to_dev, from_layer), back: concat44(to_layer, c.from_dev), rim: if small.x != 1.0 || small.y != 1.0 { RIM } else { 0 } }
+         let s = shaved(f.st, shot_at(img, all, 0, 0, E_UNKNOWN))
+         s.edge = E_CLEAR
+-        put_filtered(mut c, mut f, st, o.filter, g, Task { map, want: map_box(map.back, c.blit.rc.box), src: s }, o.paint)
++        place(mut c)
++        let cut = cut_to_region(mut c, small)
++        if !c.blit.rc.box.is_empty() {
++            put_filtered(mut c, mut f, st, o.filter, g, Task { map, want: map_box(map.back, c.blit.rc.box).outset(map.rim, map.rim), src: s }, o.paint)
++        }
+         sweep(mut f)
+         give_fx(mut c, move f)
++        if cut { c.restore(st) }
+         return
+     }
+     let work = Store.new()
+diff --git a/pkg/ras/play.blood b/pkg/ras/play.blood
+index a0467f6..67f006b 100644
+--- a/pkg/ras/play.blood
++++ b/pkg/ras/play.blood
+@@ -30,6 +30,17 @@ pub fn Canvas.draw_picture(mut c: Canvas, p: gfx.Picture, st: Store) {
+                 skip = true
+             }
+         }
++        if !skip {
++            if o is .Layer { layer, end } {
++                let l = p.layers[layer.to_u64()]
++                if l.bounds is .None && l.backdrop.is_none() && !p.paints[l.paint.to_u64()].filter.is_none() {
++                    // No larger than what is on it: it is as large as the page otherwise
++                    let _ = c.save_layer(content_of(c.m, p, i + 1, end.to_u64()), p.paints[l.paint.to_u64()], gfx.NO_FILTER, st)
++                    i = p.next(i + 1, seen)
++                    continue
++                }
++            }
++        }
+         if !skip {
+             if paint_no(p, o) is .Some(k) {
+                 if paler.op == i && i != 0 {
+@@ -66,6 +77,17 @@ pub fn Canvas.draw_picture_lazy(mut c: Canvas, p: gfx.Picture, mut st: Store) {
+         if o is .Layer { layer, end } {
+             if paler_of(p, i, layer.to_u64(), end.to_u64()) is .Some(k) { paler = k; gone = end.to_u64(); skip = true }
+         }
++        if !skip {
++            if o is .Layer { layer, end } {
++                let l = p.layers[layer.to_u64()]
++                if l.bounds is .None && l.backdrop.is_none() && !p.paints[l.paint.to_u64()].filter.is_none() {
++                    // No larger than what is on it: it is as large as the page otherwise
++                    let _ = c.save_layer(content_of(c.m, p, i + 1, end.to_u64()), p.paints[l.paint.to_u64()], gfx.NO_FILTER, st)
++                    i = p.next(i + 1, seen)
++                    continue
++                }
++            }
++        }
+         if !skip {
+             ensure_op(mut st, p, o)
+             if paint_no(p, o) is .Some(k) {
+diff --git a/pkg/ras/shot.blood b/pkg/ras/shot.blood
+index da14a15..5eb6be8 100644
+--- a/pkg/ras/shot.blood
++++ b/pkg/ras/shot.blood
+@@ -36,6 +36,8 @@ priv struct Mapping {
+     m: gfx.Matrix = gfx.IDENTITY
+     out: gfx.Matrix = gfx.IDENTITY
+     back: gfx.Matrix = gfx.IDENTITY
++    /// Pixels made beyond the edge, for a layer that is enlarged when it is drawn: `small.blood`.
++    rim: i32 = 0
+ }
+ /// What a filter works for: the part of the layer it has to fill and what it starts from.
+ @derive(Copy)
+diff --git a/pkg/ras/small.blood b/pkg/ras/small.blood
+new file mode 100644
+index 0000000..7062a3d
+--- /dev/null
++++ b/pkg/ras/small.blood
+@@ -0,0 +1,136 @@
++/// Layers for wide blurs, made smaller. A blur leaves nothing fine, so it can work on a layer of half the size or less, which is
++/// enlarged when it is drawn. A page has little memory, and a layer is as large as the page.
++///
++/// None of it is Skia's: with a blur of `2 * SOFT` pixels or more a picture is not the same bytes as native Napkin's.
++namespace ras
++
++/// How much smaller along both sides, and what the result is cut to, in the units drawn in.
++@derive(Copy)
++priv struct Small {
++    x: f32 = 1.0
++    y: f32 = 1.0
++    cut: Option<gfx.Rect> = .None
++}
++/// The layer for a blur is halved until its sigma is less than twice this. A smoothed picture enlarged by straight lines is off
++/// by the square of the step over eight times the square of the sigma: with 8 that is half of one of 255.
++const SOFT: f32 = 8.0
++/// Pixels of a small layer made beyond what is seen, and beyond the filter's region.
++const RIM: i32 = 2
++
++/// How much smaller the layer for `g` may be when nothing drawn on it is seen but through a blur. Then the crops that come
++/// after the blur are moved out of the way in `g`, and are in `cut`.
++priv fn coarse_by(mut g: Graph, m: gfx.Matrix) -> Small {
++    if g.end == 0 || m.is_deep() { return Small {} }
++    let s: gfx.Point = ORIGIN
++    let late: Vec<u64> = []
++    let cut: Option<gfx.Rect> = .None
++    let moved = false
++    let n = g.end.to_u64()
++    loop {
++        if n == 0 { return Small {} }
++        let d = g.nodes[n - 1]
++        if d.own || d.from.len() != 1 { return Small {} }
++        match d.work {
++            .Dye(_) => {}
++            .Crop { r, tile } => {
++                if moved || tile != gfx.TILE_DECAL { return Small {} }
++                late.push(n - 1)
++                cut = .Some(if cut is .Some(q) { q.intersect(r) ?? gfx.NO_RECT } else { r })
++            }
++            .Move { sampling, .. } => {
++                if sampling != gfx.LINEAR { return Small {} }
++                moved = true
++            }
++            .Soften { s: q, tile } => {
++                if tile != gfx.TILE_DECAL { return Small {} }
++                s = q
++                break
++            }
++            _ => { return Small {} }
++        }
++        n = d.from[0].to_u64()
++    }
++    // What works on single pixels wants all of them
++    for d in g.nodes { if d.work is .Weigh(_) | .Light(_) | .Shader(_) { return Small {} } }
++    let (_, k) = if m.is_scale_translate() { (m, m) } else { take_scale(m, ORIGIN) }
++    let v = map_size(k, s)
++    let o = Small { x: halved(v.x), y: halved(v.y), cut }
++    if o.x == 1.0 && o.y == 1.0 { return Small {} }
++    let by = (RIM + 1).to_f32()
++    let ex = by / fmax(fabs(k.sx) * o.x, 0.000001)
++    let ey = by / fmax(fabs(k.sy) * o.y, 0.000001)
++    for i in late { if g.nodes[i].work is .Crop { r, tile } { g.nodes[i].work = .Crop { r: r.outset(ex, ey), tile } } }
++    o
++}
++priv fn halved(sigma: f32) -> f32 {
++    let k: f32 = 1.0
++    if !finite(sigma) { return k }
++    while sigma * k >= 2.0 * SOFT && k > 0.01 { k = k * 0.5 }
++    k
++}
++
++/// Cuts what is drawn next to the region of a filter that worked at a smaller size: that edge stays sharp. True when there is a
++/// `restore` to be done after.
++priv fn cut_to_region(mut c: Canvas, k: Small) -> bool {
++    let .Some(r) = k.cut else { return false }
++    let _ = c.save()
++    let m = c.m
++    if m.is_scale_translate() {
++        let q = snug_out(map_area(m, r)).to_rect()
++        c.m = gfx.IDENTITY
++        c.clip_rect(q, false, false)
++        c.m = m
++    } else { c.clip_rect(r, false, true) }
++    true
++}
++
++/// A box around all that `p` draws from `from` up to `to`, in the units there are at `from`; none when that is not plain. The
++/// recording does not say how far things in a filtered layer reach, and a layer as large as what is seen takes long.
++priv fn content_of(on: gfx.Matrix, p: gfx.Picture, from: u64, to: u64) -> Option<gfx.Rect> {
++    // The thinnest lines are a pixel wide however small the page is
++    if on.is_deep() { return .None }
++    let (_, k) = take_scale(on, ORIGIN)
++    let room = 2.0 / fmax(fmin(fabs(k.sx), fabs(k.sy)), 0.000001)
++    let all = gfx.NO_RECT
++    let m = gfx.IDENTITY
++    let was: Vec<gfx.Matrix> = []
++    let i = from
++    while i < to {
++        let o = p.ops[i]
++        i += 1
++        match o {
++            .Save { .. } => { was.push(m) }
++            .Layer { layer, .. } => {
++                let l = p.layers[layer.to_u64()]
++                let q = p.paints[l.paint.to_u64()]
++                if !l.backdrop.is_none() || !q.filter.is_none() || !q.color_filter.is_none() { return .None }
++                was.push(m)
++            }
++            .Restore => { m = was.pop() ?? gfx.IDENTITY }
++            .Concat(k) => { m = m.concat(k) }
++            .ClipRect { .. } | .ClipRRect { .. } | .ClipPath { .. } | .Link(_) => {}
++            _ => {
++                let .Some(r) = shape_box(p, o) else { return .None }
++                let .Some(k) = paint_no(p, o) else { return .None }
++                let q = p.paints[k.to_u64()]
++                if !q.filter.is_none() { return .None }
++                let b = m.map_rect(grown(r.sorted(), q)).outset(0.5, 0.5)
++                if !b.is_finite() { return .None }
++                all = if all.is_empty() { b } else { all.join(b) }
++            }
++        }
++    }
++    .Some(if all.is_empty() { all } else { all.outset(room, room) })
++}
++
++priv fn shape_box(p: gfx.Picture, o: gfx.Op) -> Option<gfx.Rect> {
++    match o {
++        .Rect { r, .. } => .Some(r)
++        .Oval { r, .. } => .Some(r)
++        .RRect { rrect, .. } => .Some(p.rrects[rrect.to_u64()].rect)
++        .Between { outer, .. } => .Some(p.rrects[outer.to_u64()].rect)
++        .Path { path, .. } => .Some(gfx.loose_bounds(p.paths[path.to_u64()]))
++        .Image { image, .. } => .Some(p.images[image.to_u64()].dst)
++        _ => .None
++    }
++}

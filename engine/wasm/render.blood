@@ -1,0 +1,73 @@
+/// `napkin shot` without a command line: what `run_shot` in `pkg/napkin/shot.blood` does, for a host.
+namespace napkin_wasm
+
+/// Of a page, in CSS px, as in `pkg/napkin/values.blood`.
+priv const MAX_EDGE: u32 = 16384
+/// Most output pixels one picture may have, width times height after the scale. Shared with the renderer.
+priv const MAX_OUTPUT_PIXELS: u64 = render.MAX_OUTPUT_PIXELS
+/// The scale is held to this range, as in `pkg/render/export.blood`.
+priv const MIN_SHOT_SCALE: f32 = 0.1
+priv const MAX_SHOT_SCALE: f32 = 4.0
+
+/// Draws the page at `path`, which starts at the root, and calls `nw_answer` with it or `nw_refuse` with the reason; 1
+/// and 0. A width or height of 0 is the one the file names.
+@export("nw_render")
+pub fn nw_render(path: [u8], width: u32, height: u32, scale: f32) -> i32 {
+    provide { Host, HostFs, HostEnv, sk.Lib } {
+        let file = path.to_vec().into_str() catch { _ => {
+            Host.refuse("the path is not UTF-8")
+            return 0
+        } }
+        match move (try draw(file, width, height, scale)) {
+            .Ok(shot) => {
+                Host.answer(shot.width, shot.height, shot.png, shot.reach)
+                1
+            }
+            .Err(why) => {
+                Host.refuse(why.reason)
+                0
+            }
+        }
+    }
+}
+
+/// Bytes of local font files opened after their cache was full. The host restarts an instance when this grows.
+@export("nw_uncached_bytes")
+pub fn nw_uncached_bytes() -> f64 {
+    provide { sk.Lib } { render.uncached_font_bytes().to_f64() }
+}
+
+/// How many of its 1023 boxes this instance has made: `render.boxes_made`.
+@export("nw_boxes_made")
+pub fn nw_boxes_made() -> u32 { render.boxes_made() }
+
+priv struct Refusal { reason: str }
+
+priv fn draw(file: str, width: u32, height: u32, scale: f32) -> render.ShotResult needs { Host, sk.Lib, std.sys.Fs, std.sys.Env } fails { Refusal } {
+    if width > MAX_EDGE || height > MAX_EDGE { fail Refusal { reason: "width and height must be at most $MAX_EDGE" } }
+    if !scale.is_finite() || scale <= 0.0 { fail Refusal { reason: "scale must be more than 0" } }
+    let viewport = [width, height]
+    if width == 0 || height == 0 {
+        let found = watcher.detect_viewport(file) ?? doc.DEFAULT_VIEWPORT
+        for k in 0..2u64 { if viewport[k] == 0 { viewport[k] = std.num.clamp(found[k], 1, MAX_EDGE) } }
+    }
+    let k = std.f32.max(MIN_SHOT_SCALE, std.f32.min(scale, MAX_SHOT_SCALE))
+    let out_w = std.f32.max(1.0, std.f32.round(viewport[0].to_f32() * k))
+    let out_h = std.f32.max(1.0, std.f32.round(viewport[1].to_f32() * k))
+    let pixels = out_w.to_f64() * out_h.to_f64()
+    if pixels > MAX_OUTPUT_PIXELS.to_f64() {
+        fail Refusal { reason: "picture ${out_w.to_i32()}x${out_h.to_i32()} has ${pixels.to_i64()} output pixels, more than 8 Mi ($MAX_OUTPUT_PIXELS)" }
+    }
+    doc.note_font_dirs()
+    let cache = render.ArtboardCache.new()
+    cache.engine.folder = "."
+    let d = doc.ArtboardDoc.from_file(mut cache.engine, file, viewport, 1.0) catch { why => fail Refusal { reason: "cannot load $file: $why" } }
+    for lost in d.net_failures() { Host.warn("could not load ${lost.url} (${lost.reason})") }
+    let shot = try render.render_artboard_png(mut cache, d, scale, .None)
+    d.free()
+    cache.free()
+    match move shot {
+        .Ok(done) => done
+        .Err(why) => fail Refusal { reason: "rendering $file failed: $why" }
+    }
+}

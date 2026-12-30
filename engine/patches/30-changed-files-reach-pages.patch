@@ -1,0 +1,138 @@
+diff --git a/pkg/server/embedded.blood b/pkg/server/embedded.blood
+index 0c065bc..4a09e06 100644
+--- a/pkg/server/embedded.blood
++++ b/pkg/server/embedded.blood
+@@ -38,10 +38,40 @@ pub fn AppState.files_changed(s: AppState, paths: Vec<str>, foreign: bool) needs
+             }
+         }
+     }
++    s.reload_users(seen)
+     if s.watching.len_linear() == 0 { return }
+     for event in s.watching[0].notice(seen) { s.handle_watch_event(event) }
+ }
+ 
++/// Reloads the cards of the pages that use one of `files`, in the projects that no watcher looks after.
++priv fn AppState.reload_users(s: AppState, files: Vec<str>) needs { DocServices, model.StoreListener } {
++    for project in s.known_projects() {
++        if s.is_workspace_project(project) { continue }
++        let folder = resolved_or_same(s.board_folder(project))
++        let inside: Vec<str> = []
++        for file in files { if is_below(file, folder) { inside.push(file.clone()) } }
++        if inside.is_empty() { continue }
++        let .Ok(board) = try s.board(project) else { continue }
++        let pages: Vec<str> = []
++        for card in board.cards {
++            if card.kind is .Artboard && card.html_path is .Some(page) && !pages.contains(page) { pages.push(page.clone()) }
++        }
++        for page in pages {
++            let used = watcher.dependencies_of(page)
++            if inside.find_index({ file => used.contains(file) }).is_none() { continue }
++            s.worker.invalidate(page)
++            s.publish_reloads(s.refresh_cards(page, .None))
++        }
++    }
++}
++
++/// Takes an agent, and what it claimed, off a project: it went on to another board.
++pub fn AppState.leave(s: AppState, project: str, agent: str) needs { std.sys.Clock } {
++    let hub = s.hub(project)
++    hub.leave(agent)
++    hub.release()
++}
++
+ /// What a `GET` of `/render`, `/media` or `/export` answers. `query` is still encoded.
+ pub fn AppState.get(s: AppState, kind: str, project: str, name: str, query: str, if_none_match: Option<str>) -> web.Response needs { DocServices, std.sys.Random } {
+     let headers: Vec<web.Field> = []
+diff --git a/pkg/server/routes.blood b/pkg/server/routes.blood
+index 4d0db2c..e9948fd 100644
+--- a/pkg/server/routes.blood
++++ b/pkg/server/routes.blood
+@@ -305,9 +305,23 @@ needs { DocServices } fails { ServerError } {
+     let card = card_named(state.board(project)?, card_id)?
+     if card.kind is .Image { return picture_of(card)? }
+     let source = source_of(card, state.board_folder(project))?
++    // A page that uses other files has another picture when one of them changes, with the same revision
++    let uses = watcher.uses_mark(source.page.path)
++    let mark = if uses.is_empty() { "" } else { "$uses-" }
++    if request.header("if-none-match").is_some() {
++        // Without drawing: a browser asks this for every picture of a board it opens again
++        let known = "\"${doc.content_revision(read_html(canonical_file(source.page.path)?)?)}-$mark${std.f32.to_bits(scale)}\""
++        if has_tag(request, known) {
++            let same = web.Response.new(304)
++            same.add_header("etag", known)
++            same.add_header("cache-control", "private, no-cache")
++            same.add_header("x-content-type-options", "nosniff")
++            return same
++        }
++    }
+     let shot = state.worker.shot(source.page, .None, scale, live)?
+-    let etag = "\"${shot.revision}-${std.f32.to_bits(scale)}\""
+-    let settled = !shot.revision.is_empty() && filled(request.param("rev")) == .Some(shot.revision.clone())
++    let etag = "\"${shot.revision}-$mark${std.f32.to_bits(scale)}\""
++    let settled = uses.is_empty() && !shot.revision.is_empty() && filled(request.param("rev")) == .Some(shot.revision.clone())
+     let r = web.Response.new(200)
+     if has_tag(request, etag) { r.status = 304 } else { r.add_header("content-type", "image/png") }
+     r.add_header("etag", etag)
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index f350301..33a716b 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -103,6 +103,9 @@
+     },
+     modal: null, // { type: "project" | "slide" | "text", ... }
+     sse: null,
++    // Card -> the event after which its picture changed although its page did not: a file that it uses did.
++    looks: new Map(),
++    reloadedAs: new Map(),
+     sseReconnectTimer: null,
+     zoomBucketTimer: null,
+     hoverRaf: 0,
+@@ -415,7 +418,8 @@
+ 
+   function artboardRenderUrl(card, bucket) {
+     const rev = card.revision || "0";
+-    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}&scale=${bucket}`);
++    const look = state.looks.get(card.id);
++    return onBoard(`/render/${encodeURIComponent(state.project)}/${encodeURIComponent(card.id)}?rev=${encodeURIComponent(rev)}${look ? `&look=${look}` : ""}&scale=${bucket}`);
+   }
+ 
+   function formatElShort(el) {
+@@ -1259,6 +1263,11 @@
+       if (card) {
+         if (revision) card.revision = revision;
+         const node = state.cardDom.get(cardId);
++        const shown = node && node.querySelector(".artboard-img")?.dataset.currentUrl;
++        if (!shown || shown.includes(`?rev=${encodeURIComponent(revision)}&`) || state.reloadedAs.get(cardId) === revision) {
++          state.looks.set(cardId, payload.seq);
++        }
++        state.reloadedAs.set(cardId, revision);
+         if (node) {
+           const img = node.querySelector(".artboard-img");
+           const frame = node.querySelector(".artboard-frame");
+diff --git a/pkg/watcher/watcher.blood b/pkg/watcher/watcher.blood
+index d12e7b1..03f8796 100644
+--- a/pkg/watcher/watcher.blood
++++ b/pkg/watcher/watcher.blood
+@@ -696,3 +696,22 @@ pub fn watch_until_stopped(w: WorkspaceWatcher) -> Option<str> needs { FsEvents,
+         e => Option<str>.Some("${e}"),
+     }
+ }
++
++// What one page uses, asked without a watcher.
++
++/// The local files that the page at `path` uses, also through stylesheets and frames, whether or not they are there.
++pub fn dependencies_of(path: str) -> Vec<str> needs { std.sys.Fs } {
++    match read_regular_file(path) {
++        .Present { bytes } => reanalyze_dependencies(path, bytes).0
++        _ => []
++    }
++}
++
++/// Another text whenever one of those files changed, came or went; empty for a page that uses none.
++pub fn uses_mark(path: str) -> str needs { std.sys.Fs } {
++    let files = dependencies_of(path)
++    if files.is_empty() { return "" }
++    let all = ""
++    for file in files { all.push("$file ${stamp_of(file).mark()}\n") }
++    sha256_hex(std.bytes.of_str(all))[..16].clone()
++}

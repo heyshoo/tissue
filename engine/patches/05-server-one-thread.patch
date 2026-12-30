@@ -1,0 +1,1408 @@
+diff --git a/pkg/server/boards.blood b/pkg/server/boards.blood
+index df2f211..12c6748 100644
+--- a/pkg/server/boards.blood
++++ b/pkg/server/boards.blood
+@@ -178,7 +178,7 @@ pub fn Boards.arrange(b: Boards, ids: [str]) {
+ 
+ /// Reads the artboards of the board `id` ahead, so that an agent's first look at one does not wait
+ /// for that.
+-pub fn Boards.warm(b: Boards, id: str) needs { std.sys.Fs } {
++pub fn Boards.warm(b: Boards, id: str) needs { DocServices } {
+     let .Ok(state) = move (try b.pick(.Some(id.clone()))) else { return }
+     state.warm_up()
+     state.release()
+@@ -186,7 +186,7 @@ pub fn Boards.warm(b: Boards, id: str) needs { std.sys.Fs } {
+ 
+ /// Closes the board `id`. Its waits end, and whoever names it is told that it is closed. What it has
+ /// still to do for calls that are running is done.
+-pub fn Boards.close(b: Boards, id: str) {
++pub fn Boards.close(b: Boards, id: str) needs { DocServices } {
+     let gone = std.sync.Shared.with_mutex(b.table) { mut t => take_board(mut t, id) }
+     let .Some(state) = move gone else { return }
+     state.end()
+@@ -266,6 +266,7 @@ fn closed_board(name: str) -> ServerError { ServerError.gone("The board ${debug_
+ 
+ /// What running operations takes on top of a board: its listener is provided here.
+ bundle RouteServices = {
++    sk.Lib,
+     std.sys.Clock,
+     std.sys.Fs,
+     std.sys.Process,
+@@ -380,14 +381,13 @@ priv fn AppState.hub_do(s: AppState, body: |ProjectHub| -> ()) {
+ pub fn Boards.serve(b: Boards) needs { ServeServices } {
+     scope {
+         let front = fork { b.serve_requests() }
+-        b.worker.run(doc_worker_count())
+         std.tasks.Task.join_ok(move front)
+     }
+ }
+ 
+ /// Everything but the rendering, until stopped.
+ priv fn Boards.serve_requests(b: Boards)
+-needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
++needs { std.os.Libc, sk.Lib, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
+     provide { web.Handler = Routes(b) } {
+         scope {
+             let background = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+@@ -406,7 +406,7 @@ needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.s
+ }
+ 
+ /// Watches the folder of every board that opens, each on a task of its own, until the server stops.
+-priv fn Boards.host(b: Boards) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
++priv fn Boards.host(b: Boards) needs { std.os.Libc, sk.Lib, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
+     let queue: std.sync.Channel<AppState> = std.sync.Channel.new(0)
+     let busy: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+     scope {
+@@ -423,7 +423,7 @@ priv fn Boards.host(b: Boards) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, s
+ }
+ 
+ priv fn tend_boards(queue: std.sync.Channel<AppState>, busy: std.sync.Atomic<u64>)
+-needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
++needs { std.os.Libc, sk.Lib, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
+     while move (try queue.recv()) is .Ok(state) {
+         tend(state)
+         state.release()
+@@ -431,25 +431,8 @@ needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, st
+     }
+ }
+ 
+-/// Watches the board's folder until the board is closed.
+-priv fn tend(state: AppState) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Random, std.tasks.Tasks, watcher.FsEvents } {
+-    // Listening before the watcher runs, so its first change is not missed.
+-    let changes: std.sync.Channel<watcher.WatchEvent> = state.watching[0].subscribe()
+-    provide { model.StoreListener = StoreEvents(state.collab) } {
+-        scope {
+-            let bridging = fork { bridge(state, changes) }
+-            let _ = watcher.watch_until_stopped(state.watching[0])
+-            std.tasks.Task.join_ok(move bridging)
+-        }
+-    }
+-    std.sync.Channel.release(move changes)
+-}
+-
+-/// Turns what the watcher sees into board changes and events, until it stops.
+-priv fn bridge(state: AppState, changes: std.sync.Channel<watcher.WatchEvent>)
+-needs { std.sys.Fs, std.sys.Clock, std.sys.Random, model.StoreListener } {
+-    while (try changes.recv()).ok() is .Some(event) { if !state.is_shutting_down() { state.handle_watch_event(event) } }
+-}
++/// Nothing: in wasm the host says which files changed, to [[server.AppState.files_changed]].
++priv fn tend(_state: AppState) {}
+ 
+ /// Sweeps expired claims and idle agents, and tells whoever waits when the server stops.
+ priv fn Boards.maintenance(b: Boards) needs { std.sys.Clock } {
+@@ -463,7 +446,7 @@ priv fn Boards.maintenance(b: Boards) needs { std.sys.Clock } {
+ }
+ 
+ /// Lets the artboards on disk be loaded before anyone asks for them.
+-fn AppState.warm_up(s: AppState) needs { std.sys.Fs } {
++fn AppState.warm_up(s: AppState) needs { DocServices } {
+     let pages: Vec<Page> = []
+     for artboard in s.discovered_artboards() { pages.push(Page { path: artboard.path.clone(), viewport: artboard.viewport }) }
+     s.worker.warm(pages)
+diff --git a/pkg/server/collab.blood b/pkg/server/collab.blood
+index 1af485a..f52c970 100644
+--- a/pkg/server/collab.blood
++++ b/pkg/server/collab.blood
+@@ -59,24 +59,21 @@ fn EventWaitOutput.json(o: EventWaitOutput) -> str {
+ 
+ priv struct Listener {
+     id: u64
+-    sink: std.sync.Sink<SequencedEvent>
++    /// What [[server.Subscription.next]] has not taken yet: a list under the hub's lock, as a channel waits.
++    inbox: Vec<SequencedEvent>
+     lagged: bool
+     /// Woken after each event, for a listener that waits for something else too.
+     waker: Option<std.sys.Waker>
+ }
+ 
+-priv struct Ringer {
+-    id: u64
+-    sink: std.sync.Sink<u8>
+-}
+-
+ priv struct HubState {
+     presence: model.PresenceHub
+     ring: Vec<SequencedEvent>
+     seq: u64
++    /// The newest event that was dropped for want of room (0: none).
++    lost: u64
+     last_id: u64
+     listeners: Vec<Listener>
+-    ringers: Vec<Ringer>
+     /// Events were sent to listeners that wait with a waker, which is still to be woken.
+     told: bool = false
+ }
+@@ -92,9 +89,9 @@ pub fn ProjectHub.new(project: str) -> ProjectHub {
+         presence: model.PresenceHub.new(),
+         ring: [],
+         seq: 0,
++        lost: 0,
+         last_id: 0,
+         listeners: Vec.new_linear<Listener>(),
+-        ringers: Vec.new_linear<Ringer>(),
+     }
+     ProjectHub { project: project.clone(), state: std.sync.Shared.new_mutex(move state) }
+ }
+@@ -110,22 +107,15 @@ pub fn ProjectHub.release(move h: ProjectHub) {
+ }
+ 
+ priv fn drop_hub(move s: HubState) {
+-    let HubState { presence: _, ring: _, seq: _, last_id: _, listeners, ringers, told: _ } = move s
++    let HubState { presence: _, ring: _, seq: _, lost: _, last_id: _, listeners, told: _ } = move s
+     Vec.drain_with(move listeners, { move l => drop_listener(move l) })
+-    Vec.drain_with(move ringers, { move r => drop_ringer(move r) })
+ }
+ 
+ priv fn drop_listener(move l: Listener) {
+-    let Listener { id: _, sink, lagged: _, waker } = move l
+-    std.sync.Sink.release(move sink)
++    let Listener { id: _, inbox: _, lagged: _, waker } = move l
+     if move waker is .Some(w) { std.sys.Waker.release(move w) }
+ }
+ 
+-priv fn drop_ringer(move r: Ringer) {
+-    let Ringer { id: _, sink } = move r
+-    std.sync.Sink.release(move sink)
+-}
+-
+ /// Whether a newer event of the same kind makes `old` irrelevant to late readers.
+ priv fn supersedes(new: model.BoardEvent, old: model.BoardEvent) -> bool {
+     (new is .Board { .. } && old is .Board { .. })
+@@ -133,26 +123,23 @@ priv fn supersedes(new: model.BoardEvent, old: model.BoardEvent) -> bool {
+         || (new is .Selection { .. } && old is .Selection { .. })
+ }
+ 
+-/// Sends `event` to every listener and rings every bell. The hub's lock is held, so listeners
++/// Sends `event` to every listener. The hub's lock is held, so listeners
+ /// see events in sequence order.
+ priv fn announce(mut s: HubState, seq: u64, event: model.BoardEvent) {
+     for i in 0..s.listeners.len() {
+-        match s.listeners[i].sink.try_send(SequencedEvent { seq, event: event.clone() }) {
+-            .Ok(_) => {}
+-            .Err(why) => if why is .Full { .. } { s.listeners[i].lagged = true }
++        if s.listeners[i].inbox.len() >= BROADCAST_CAPACITY {
++            s.listeners[i].lagged = true
++        } else {
++            s.listeners[i].inbox.push(SequencedEvent { seq, event: event.clone() })
+         }
+         if s.listeners[i].waker.is_some() { s.told = true }
+     }
+-    for i in 0..s.ringers.len() {
+-        // A bell already ringing need not ring twice.
+-        let _ = s.ringers[i].sink.try_send(1)
+-    }
+ }
+ 
+ priv fn record(mut s: HubState, event: model.BoardEvent) -> u64 {
+     s.seq += 1
+     s.ring.retain { old => !supersedes(event, old.event) }
+-    if s.ring.len() >= EVENT_RING_CAPACITY { let _ = s.ring.try_remove(0) }
++    if s.ring.len() >= EVENT_RING_CAPACITY && s.ring.try_remove(0) is .Some(gone) { s.lost = gone.seq }
+     s.ring.push(SequencedEvent { seq: s.seq, event: event.clone() })
+     announce(mut s, s.seq, event)
+     s.seq
+@@ -160,7 +147,7 @@ priv fn record(mut s: HubState, event: model.BoardEvent) -> u64 {
+ 
+ /// Wakes who waits for the events just sent. After the lock is given back, as Blood wants it.
+ priv fn ProjectHub.wake_told(h: ProjectHub) {
+-    let due = std.sync.Shared.with_mutex(h.state) { mut s => take_due(mut s) }
++    let due = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => take_due(mut s) })
+     Vec.drain_with(move due, { move w => { w.wake(); std.sys.Waker.release(move w) } })
+ }
+ 
+@@ -176,33 +163,28 @@ priv fn take_due(mut s: HubState) -> Vec<std.sys.Waker> {
+ /// Sequences `event`, records it, sends it to every listener and wakes every waiter. `ping`
+ /// events go to listeners only and get sequence 0.
+ pub fn ProjectHub.publish(h: ProjectHub, event: model.BoardEvent) -> u64 {
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         if event is .Ping { .. } {
+             announce(mut s, 0, event)
+             0
+         } else {
+             record(mut s, event)
+         }
+-    }
++    })
+     h.wake_told()
+     out
+ }
+ 
+ /// The sequence number of the newest event (0 before the first).
+-pub fn ProjectHub.seq(h: ProjectHub) -> u64 { std.sync.Shared.with_mutex(h.state) { mut s => s.seq } }
++pub fn ProjectHub.seq(h: ProjectHub) -> u64 { lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => s.seq }) }
+ 
+ /// The sequence number of the newest board save (0 before the first).
+ fn ProjectHub.last_save(h: ProjectHub) -> u64 {
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let seq: u64 = 0
+         for item in s.ring { if item.event is .Board { .. } { seq = item.seq } }
+         seq
+-    }
+-}
+-
+-/// Wakes every waiter without an event, so it looks whether it should give up.
+-fn ProjectHub.ring_all(h: ProjectHub) {
+-    std.sync.Shared.with_mutex(h.state) { mut s => for i in 0..s.ringers.len() { let _ = s.ringers[i].sink.try_send(1) } }
++    })
+ }
+ 
+ priv fn matches_types(event: model.BoardEvent, types: Vec<str>) -> bool { types.is_empty() || types.contains(event_type(event)) }
+@@ -210,14 +192,14 @@ priv fn matches_types(event: model.BoardEvent, types: Vec<str>) -> bool { types.
+ /// Ring events after `since` whose type is in `types` (all when empty), and the sequence number
+ /// to resume from. A `since` from before a restart (larger than the current one) replays the ring.
+ pub fn ProjectHub.events_since(h: ProjectHub, since: u64, types: Vec<str>) -> (Vec<SequencedEvent>, u64) {
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let from: u64 = if since > s.seq { 0 } else { since }
+         let out: Vec<SequencedEvent> = []
+         for item in s.ring {
+             if item.seq > from && matches_types(item.event, types) { out.push(item.clone()) }
+         }
+         (out, s.seq)
+-    }
++    })
+ }
+ 
+ /// What other agents can see: everything but when the agents were last seen.
+@@ -246,7 +228,7 @@ priv fn tell_if_changed(mut s: HubState, project: str, before: Outlook) {
+ /// waited for a tag goes idle unless `keeps_waiting`.
+ pub fn ProjectHub.touch(h: ProjectHub, agent: str, status: Option<model.AgentStatus>, keeps_waiting: bool) needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let at = s.presence.upsert(agent, now)
+         if status is .Some(doing) {
+@@ -255,7 +237,7 @@ pub fn ProjectHub.touch(h: ProjectHub, agent: str, status: Option<model.AgentSta
+             s.presence.roster[at].status = .Idle
+         }
+         tell_if_changed(mut s, h.project, before)
+-    }
++    })
+     h.wake_told()
+ }
+ 
+@@ -266,28 +248,28 @@ pub fn ProjectHub.set_status(h: ProjectHub, agent: str, status: model.AgentStatu
+ /// Puts the agent's cursor at `cursor`, on the card `card_id` (and `selector` inside it).
+ pub fn ProjectHub.focus(h: ProjectHub, agent: str, card_id: str, selector: Option<str>, cursor: model.Point) needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let at = s.presence.upsert(agent, now)
+         s.presence.roster[at].card_id = .Some(card_id.clone())
+         s.presence.roster[at].element_selector = selector.clone()
+         s.presence.roster[at].cursor = .Some(cursor)
+         tell_if_changed(mut s, h.project, before)
+-    }
++    })
+     h.wake_told()
+ }
+ 
+ /// Says the agent is here, with `status` and, when given, a new note.
+ pub fn ProjectHub.join(h: ProjectHub, agent: str, status: model.AgentStatus, note: Option<str>) -> model.AgentPresence needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let at = s.presence.upsert(agent, now)
+         s.presence.roster[at].status = status
+         if note.is_some() { s.presence.roster[at].note = note.clone() }
+         tell_if_changed(mut s, h.project, before)
+         s.presence.roster[at].clone()
+-    }
++    })
+     h.wake_told()
+     out
+ }
+@@ -295,11 +277,11 @@ pub fn ProjectHub.join(h: ProjectHub, agent: str, status: model.AgentStatus, not
+ /// Takes the agent, and what it claimed, off the project.
+ pub fn ProjectHub.leave(h: ProjectHub, agent: str) needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let _ = s.presence.leave(agent)
+         tell_if_changed(mut s, h.project, before)
+-    }
++    })
+     h.wake_told()
+ }
+ 
+@@ -314,7 +296,7 @@ pub struct CursorMove {
+ 
+ pub fn ProjectHub.move_cursor(h: ProjectHub, agent: str, to: CursorMove) -> model.AgentPresence needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let at = s.presence.upsert(agent, now)
+         let me = s.presence.roster[at].clone()
+@@ -330,7 +312,7 @@ pub fn ProjectHub.move_cursor(h: ProjectHub, agent: str, to: CursorMove) -> mode
+         s.presence.roster[at] = me.clone()
+         tell_if_changed(mut s, h.project, before)
+         me
+-    }
++    })
+     h.wake_told()
+     out
+ }
+@@ -338,12 +320,12 @@ pub fn ProjectHub.move_cursor(h: ProjectHub, agent: str, to: CursorMove) -> mode
+ pub fn ProjectHub.claim(h: ProjectHub, target_id: str, agent: str, note: Option<str>, ttl_ms: u64) -> model.Claim
+ needs { std.sys.Clock } fails { model.ModelError } {
+     let now = model.now_ms()
+-    let claimed: Result<model.Claim, model.ModelError> = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let claimed: Result<model.Claim, model.ModelError> = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let outcome: Result<model.Claim, model.ModelError> = try s.presence.claim(target_id, agent, note, ttl_ms, now)
+         tell_if_changed(mut s, h.project, before)
+         outcome
+-    }
++    })
+     h.wake_told()
+     match move claimed {
+         .Ok(claim) => claim
+@@ -354,23 +336,23 @@ needs { std.sys.Clock } fails { model.ModelError } {
+ /// The live claim on `target_id`.
+ pub fn ProjectHub.claim_on(h: ProjectHub, target_id: str) -> Option<model.Claim> needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         match s.presence.claim_on(target_id, now) {
+             .Some(claim) => .Some(claim.to_owned())
+             .None => .None
+         }
+-    }
++    })
+ }
+ 
+ /// Gives up the agent's claim on `target_id`; false when it had none.
+ pub fn ProjectHub.release_claim(h: ProjectHub, target_id: str, agent: str) -> bool needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let released = s.presence.release(target_id, agent)
+         tell_if_changed(mut s, h.project, before)
+         released
+-    }
++    })
+     h.wake_told()
+     out
+ }
+@@ -378,12 +360,12 @@ pub fn ProjectHub.release_claim(h: ProjectHub, target_id: str, agent: str) -> bo
+ /// Gives up everything the agent claimed; how many claims that was.
+ pub fn ProjectHub.release_claims(h: ProjectHub, agent: str) -> u64 needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let before = outlook(s.presence, now)
+         let released = s.presence.release_all(agent)
+         tell_if_changed(mut s, h.project, before)
+         released
+-    }
++    })
+     h.wake_told()
+     out
+ }
+@@ -391,28 +373,28 @@ pub fn ProjectHub.release_claims(h: ProjectHub, agent: str) -> u64 needs { std.s
+ /// The `presence` snapshot.
+ pub fn ProjectHub.presence_event(h: ProjectHub) -> model.BoardEvent needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s => s.presence.presence_event(h.project, now) }
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => s.presence.presence_event(h.project, now) })
+ }
+ 
+ /// Every agent and every live claim.
+ pub fn ProjectHub.agents_and_claims(h: ProjectHub) -> (Vec<model.AgentPresence>, Vec<model.Claim>) needs { std.sys.Clock } {
+     let now = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s => (s.presence.agents(), s.presence.claims(now)) }
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => (s.presence.agents(), s.presence.claims(now)) })
+ }
+ 
+ /// The person's current selection.
+ pub fn ProjectHub.selection(h: ProjectHub) -> model.HumanSelection {
+-    std.sync.Shared.with_mutex(h.state) { mut s => s.presence.selection().to_owned() }
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => s.presence.selection().to_owned() })
+ }
+ 
+ /// Stores the selection, stamped now, and publishes a `selection` event.
+ pub fn ProjectHub.set_selection(h: ProjectHub, selection: model.HumanSelection) -> model.HumanSelection needs { std.sys.Clock } {
+     let stamped = selection.clone()
+     stamped.updated_at_ms = model.now_ms()
+-    std.sync.Shared.with_mutex(h.state) { mut s =>
++    lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         s.presence.set_selection(stamped)
+         let _ = record(mut s, .Selection { project: h.project.clone(), selection: stamped.clone() })
+-    }
++    })
+     h.wake_told()
+     stamped
+ }
+@@ -420,31 +402,31 @@ pub fn ProjectHub.set_selection(h: ProjectHub, selection: model.HumanSelection)
+ /// Posts to the feed and publishes a `broadcast` event.
+ pub fn ProjectHub.broadcast_message(h: ProjectHub, agent: str, text: str, card_id: Option<str>) -> model.AgentMessage needs { std.sys.Clock, std.sys.Random } {
+     let now = model.now_ms()
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let _ = s.presence.upsert(agent, now)
+         let message = s.presence.broadcast(agent, text, card_id, now)
+         let _ = record(mut s, .Broadcast { project: h.project.clone(), message: message.clone() })
+         message
+-    }
++    })
+     h.wake_told()
+     out
+ }
+ 
+ /// The newest `limit` feed messages, oldest first.
+ pub fn ProjectHub.recent_messages(h: ProjectHub, limit: u64) -> Vec<model.AgentMessage> {
+-    let all = std.sync.Shared.with_mutex(h.state) { mut s => s.presence.messages() }
++    let all = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => s.presence.messages() })
+     all.slice(all.len().saturating_sub(limit), all.len())
+ }
+ 
+ /// Drops expired claims and idle agents; publishes `presence` when anything went.
+ pub fn ProjectHub.maintain(h: ProjectHub, now: u64, idle_ms: u64) -> bool {
+-    let out = std.sync.Shared.with_mutex(h.state) { mut s =>
++    let out = lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s =>
+         let expired = s.presence.prune_expired(now)
+         let idle = s.presence.prune_idle(now, idle_ms)
+         let gone = !expired.is_empty() || !idle.is_empty()
+         if gone { let _ = record(mut s, s.presence.presence_event(h.project, now)) }
+         gone
+-    }
++    })
+     h.wake_told()
+     out
+ }
+@@ -455,7 +437,6 @@ pub fn ProjectHub.maintain(h: ProjectHub, now: u64, idle_ms: u64) -> bool {
+ /// [[server.Subscription.close]].
+ pub struct Subscription {
+     priv id: u64
+-    priv events: std.sync.Channel<SequencedEvent>
+     priv hub: ProjectHub
+ }
+ 
+@@ -468,21 +449,18 @@ pub enum Heard {
+ }
+ 
+ pub fn ProjectHub.subscribe(h: ProjectHub) -> Subscription {
+-    let events: std.sync.Channel<SequencedEvent> = std.sync.Channel.new(BROADCAST_CAPACITY)
+-    let sink = events.sink()
+-    let id = std.sync.Shared.with_mutex(h.state) { mut s => add_listener(mut s, move sink) }
+-    Subscription { id, events: move events, hub: h.share() }
++    Subscription { id: lone.sure(std.sync.Shared.try_with_mutex(h.state) { mut s => add_listener(mut s) }), hub: h.share() }
+ }
+ 
+-priv fn add_listener(mut s: HubState, move sink: std.sync.Sink<SequencedEvent>) -> u64 {
++priv fn add_listener(mut s: HubState) -> u64 {
+     s.last_id += 1
+-    s.listeners.push_linear(Listener { id: s.last_id, sink: move sink, lagged: false, waker: .None })
++    s.listeners.push_linear(Listener { id: s.last_id, inbox: [], lagged: false, waker: .None })
+     s.last_id
+ }
+ 
+ /// Wakes `waker` after each event from now on.
+ fn Subscription.wake_with(s: Subscription, move waker: std.sys.Waker) {
+-    let left = std.sync.Shared.with_mutex(s.hub.state) { mut state => set_waker(mut state, s.id, move waker) }
++    let left = lone.sure(std.sync.Shared.try_with_mutex(s.hub.state) { mut state => set_waker(mut state, s.id, move waker) })
+     if move left is .Some(w) { std.sys.Waker.release(move w) }
+ }
+ 
+@@ -492,37 +470,15 @@ priv fn set_waker(mut s: HubState, id: u64, move waker: std.sys.Waker) -> Option
+     std.mem.replace(mut s.listeners[at].waker, .Some(move waker))
+ }
+ 
+-/// The next event, however long it takes. Like every wait without a limit it costs nothing meanwhile.
+-pub fn Subscription.wait(s: Subscription) -> Heard {
+-    let now = s.next(0)
+-    if !(now is .Quiet) { return now }
+-    match (try s.events.recv()) {
+-        .Ok(event) => .Event(event)
+-        .Err(_) => .Quiet
+-    }
++/// The next event if there is one: nothing comes while a program of one thread waits.
++pub fn Subscription.next(s: Subscription, _timeout_ms: u64) -> Heard {
++    lone.sure(std.sync.Shared.try_with_mutex(s.hub.state) { mut state => take_event(mut state, s.id) })
+ }
+ 
+-/// The next event, waiting up to `timeout_ms` (0 only looks, for a thread that must not block).
+-pub fn Subscription.next(s: Subscription, timeout_ms: u64) -> Heard {
+-    if s.events.try_recv() is .Ok(event) { return .Event(event) }
+-    let lagged = std.sync.Shared.with_mutex(s.hub.state) { mut state => take_lag(mut state, s.id) }
+-    if lagged { return .Lagged }
+-    if timeout_ms == 0 { return .Quiet }
+-    match s.events.recv_timeout(timeout_ms * 1_000_000) {
+-        .Ok(event) => .Event(event)
+-        .Err(_) => .Quiet
+-    }
+-}
+-
+-priv fn take_lag(mut s: HubState, id: u64) -> bool {
+-    for i in 0..s.listeners.len() {
+-        if s.listeners[i].id == id {
+-            let lagged = s.listeners[i].lagged
+-            s.listeners[i].lagged = false
+-            return lagged
+-        }
+-    }
+-    false
++priv fn take_event(mut s: HubState, id: u64) -> Heard {
++    let .Some(at) = s.listeners.find_index({ l => l.id == id }) else { return .Quiet }
++    if s.listeners[at].inbox.try_remove(0) is .Some(event) { return .Event(event) }
++    if std.mem.replace<bool>(mut s.listeners[at].lagged, false) { .Lagged } else { .Quiet }
+ }
+ 
+ priv fn take_listener(mut s: HubState, id: u64) -> Option<Listener> {
+@@ -531,70 +487,19 @@ priv fn take_listener(mut s: HubState, id: u64) -> Option<Listener> {
+ }
+ 
+ pub fn Subscription.close(move s: Subscription) {
+-    let Subscription { id, events, hub } = move s
+-    let gone = std.sync.Shared.with_mutex(hub.state) { mut state => take_listener(mut state, id) }
++    let Subscription { id, hub } = move s
++    let gone = lone.sure(std.sync.Shared.try_with_mutex(hub.state) { mut state => take_listener(mut state, id) })
+     if move gone is .Some(l) { drop_listener(move l) }
+-    std.sync.Channel.release(move events)
+-    hub.release()
+-}
+-
+-/// Rings whenever anything is published. Ends in [[server.Bell.close]].
+-struct Bell {
+-    id: u64
+-    rings: std.sync.Channel<u8>
+-    hub: ProjectHub
+-}
+-
+-fn ProjectHub.bell(h: ProjectHub) -> Bell {
+-    let rings: std.sync.Channel<u8> = std.sync.Channel.new(1)
+-    let sink = rings.sink()
+-    let id = std.sync.Shared.with_mutex(h.state) { mut s => add_ringer(mut s, move sink) }
+-    Bell { id, rings: move rings, hub: h.share() }
+-}
+-
+-priv fn add_ringer(mut s: HubState, move sink: std.sync.Sink<u8>) -> u64 {
+-    s.last_id += 1
+-    s.ringers.push_linear(Ringer { id: s.last_id, sink: move sink })
+-    s.last_id
+-}
+-
+-fn Bell.wait(b: Bell, ns: u64) { let _ = b.rings.recv_timeout(ns) }
+-
+-fn Bell.close(move b: Bell) {
+-    let Bell { id, rings, hub } = move b
+-    std.sync.Shared.with_mutex(hub.state) { mut state =>
+-        if state.ringers.find_index({ r => r.id == id }) is .Some(at) {
+-            if move state.ringers.try_remove(at) is .Some(gone) { drop_ringer(move gone) }
+-        }
+-    }
+-    std.sync.Channel.release(move rings)
+     hub.release()
+ }
+ 
+-/// How often a wait looks whether its caller is still there. The stop rings the bells.
+-priv const WAIT_SLICE_NS: u64 = 1_000_000_000
+-
+-/// Returns as soon as an event newer than `since` (default: now) whose type is in `types` exists,
+-/// or after `timeout_ms` with `timed_out: true`. Nothing when `live` turns false first.
+-pub fn ProjectHub.wait_events(h: ProjectHub, since: Option<u64>, types: Vec<str>, timeout_ms: u64, live: () -> bool) -> Option<EventWaitOutput>
+-needs { std.sys.Clock } {
+-    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+-    // Hung before the first look, so nothing published in between is missed.
+-    let bell = h.bell()
+-    defer Bell.close(move bell)
+-    let from: u64 = since ?? h.seq()
+-    loop {
+-        let late = std.sys.Clock.now() >= deadline
+-        let (events, next) = h.events_since(from, types)
+-        if !events.is_empty() || late {
+-            let shown: Vec<str> = []
+-            for e in events { shown.push(event_json(e.seq, e.event)) }
+-            return .Some(EventWaitOutput { events: shown, next, timed_out: events.is_empty() })
+-        }
+-        from = next
+-        if !live() { return .None }
+-        bell.wait(std.num.min(deadline.saturating_sub(std.sys.Clock.now()), WAIT_SLICE_NS))
+-    }
++/// The events newer than `since` (default: now) whose type is in `types`, or `timed_out: true` when there are none: the
++/// host of a wasm module does the waiting.
++pub fn ProjectHub.wait_events(h: ProjectHub, since: Option<u64>, types: Vec<str>) -> EventWaitOutput {
++    let (events, next) = h.events_since(since ?? h.seq(), types)
++    let shown: Vec<str> = []
++    for e in events { shown.push(event_json(e.seq, e.event)) }
++    EventWaitOutput { events: shown, next, timed_out: events.is_empty() }
+ }
+ 
+ // ----- every project --------------------------------------------------------------------
+@@ -623,7 +528,7 @@ priv fn drop_table(move t: HubTable) {
+ 
+ /// The project's hub, created when missing.
+ pub fn CollabState.hub(c: CollabState, project: str) -> ProjectHub {
+-    std.sync.Shared.with_mutex(c.table) { mut t => hub_in(mut t, project) }
++    lone.sure(std.sync.Shared.try_with_mutex(c.table) { mut t => hub_in(mut t, project) })
+ }
+ 
+ priv fn hub_in(mut t: HubTable, project: str) -> ProjectHub {
+@@ -636,11 +541,11 @@ priv fn hub_in(mut t: HubTable, project: str) -> ProjectHub {
+ 
+ /// The names of the projects with a hub.
+ pub fn CollabState.projects(c: CollabState) -> Vec<str> {
+-    std.sync.Shared.with_mutex(c.table) { mut t =>
++    lone.sure(std.sync.Shared.try_with_mutex(c.table) { mut t =>
+         let names: Vec<str> = []
+         for i in 0..t.hubs.len() { names.push(t.hubs[i].project.clone()) }
+         names
+-    }
++    })
+ }
+ 
+ /// Publishes `event` on the project's hub; returns its sequence number.
+@@ -681,7 +586,6 @@ fn CollabState.wake_all(c: CollabState) {
+     for project in c.projects() {
+         let hub = c.hub(project)
+         defer ProjectHub.release(move hub)
+-        hub.ring_all()
+         let _ = hub.publish(.Ping { timestamp_ms: 0 })
+     }
+ }
+diff --git a/pkg/server/doc_worker.blood b/pkg/server/doc_worker.blood
+index fb95a69..9e66837 100644
+--- a/pkg/server/doc_worker.blood
++++ b/pkg/server/doc_worker.blood
+@@ -37,93 +37,19 @@ struct DocWorker {
+     last_job: u64
+ }
+ 
+-priv fn run_first_worker(w: DocWorkers) needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+-    let me = DocWorker.new(MAX_CACHED_DOCS)
+-    let rest = shot.Rest.new()
+-    while me.turn(w, 0, rest.wait_ms()) {
+-        if rest.turn() {
+-            me.drop_shots(RESTED_SHOT_BYTES)
+-            rest.give_back()
+-        }
+-    }
+-    me.finish()
+-}
+-
+-/// A worker that has an engine only from a job until [[server.SPARE_IDLE_NS]] after the last one.
+-priv fn run_spare_worker(w: DocWorkers, index: u64) needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+-    while move w.next_job(index, std.u64.MAX) is .Ok(job) {
+-        // Told to a worker that has just freed everything: nothing to invalidate.
+-        if job is .Told(_) {
+-            drop_job(move job)
+-            continue
+-        }
+-        let me = DocWorker.new(MAX_CACHED_DOCS_EXTRA)
+-        me.take(move job, w, index)
+-        let open = true
+-        let loaded = true
+-        while open && loaded {
+-            open = me.turn(w, index, (me.last_job + SPARE_IDLE_NS).saturating_sub(std.sys.Clock.now()) / 1_000_000 + 1)
+-            if std.sys.Clock.now() - me.last_job > SPARE_IDLE_NS { loaded = !w.at_desk { d => d.sleep(index) } }
+-        }
+-        me.finish()
+-        shot.note_work()
+-    }
+-}
+-
+ fn DocWorker.new(max_docs: u64) -> DocWorker needs { std.sys.Fs, sk.Lib } {
+     DocWorker { docs: [], shots: [], cache: render.ArtboardCache.new(), clock: 0, max_docs, last_job: 0 }
+ }
+ 
+-/// Does one job, if one comes within `wait_ms`; false once there will be no more.
+-fn DocWorker.turn(mut me: DocWorker, w: DocWorkers, index: u64, wait_ms: u64) -> bool needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+-    match move w.next_job(index, wait_ms * 1_000_000) {
+-        .Ok(job) => {
+-            me.take(move job, w, index)
+-            true
+-        }
+-        .Err(why) => !(why is .Closed)
+-    }
+-}
+-
+-fn DocWorker.finish(move me: DocWorker) needs { sk.Lib } {
+-    me.invalidate_all()
+-    let DocWorker { cache, .. } = move me
+-    cache.free()
+-}
+-
+-fn DocWorker.take(mut me: DocWorker, move job: Job, w: DocWorkers, index: u64) needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+-    if w.halt.is_stopped() {
+-        drop_job(move job)
+-        return
+-    }
+-    match move job {
+-        .Told(work) => { let _ = me.perform(work, w, { => !w.halt.is_stopped() }) }
+-        .Asked { work, file, guard, reply } => {
+-            let outcome: Option<Outcome> = .None
+-            if !reply.gone.is_cancelled() {
+-                outcome = .Some(me.perform_for(guard, work, w, { => !reply.gone.is_cancelled() && !w.halt.is_stopped() }))
+-            }
+-            // Before the answer: whoever gets it may ask again at once, and should find this
+-            // worker free.
+-            w.at_desk { d => d.done(index, file) }
+-            drop_guard(move guard)
+-            if move outcome is .Some(answer) { let _ = reply.to.try_send(move answer) }
+-            drop_reply(move reply)
+-        }
+-    }
+-    me.last_job = std.sys.Clock.now()
+-    shot.note_work()
+-}
+-
+ /// [[server.DocWorker.perform_for]] for a job that writes nothing.
+-fn DocWorker.perform(mut me: DocWorker, work: Work, w: DocWorkers, wanted: () -> bool) -> Outcome needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
++fn DocWorker.perform(mut me: DocWorker, work: Work, w: DocWorkers, wanted: () -> bool) -> Outcome needs { sk.Lib, std.sys.Fs, std.sys.Clock } {
+     let nobody: Option<watcher.SelfWriteGuard> = .None
+     defer drop_guard(move nobody)
+     me.perform_for(nobody, work, w, wanted)
+ }
+ 
+ /// `wanted` turns false when a job of many pages may stop. `guard` learns of what a patch writes.
+-fn DocWorker.perform_for(mut me: DocWorker, guard: Option<watcher.SelfWriteGuard>, work: Work, w: DocWorkers, wanted: () -> bool) -> Outcome needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } {
++fn DocWorker.perform_for(mut me: DocWorker, guard: Option<watcher.SelfWriteGuard>, work: Work, w: DocWorkers, wanted: () -> bool) -> Outcome needs { sk.Lib, std.sys.Fs, std.sys.Clock } {
+     let done: Result<Outcome, ServerError> = try me.attempt(work, w, guard, wanted)
+     match move done {
+         .Ok(outcome) => outcome
+@@ -132,7 +58,7 @@ fn DocWorker.perform_for(mut me: DocWorker, guard: Option<watcher.SelfWriteGuard
+ }
+ 
+ fn DocWorker.attempt(mut me: DocWorker, work: Work, w: DocWorkers, guard: Option<watcher.SelfWriteGuard>, wanted: () -> bool) -> Outcome
+-needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { ServerError } {
++needs { sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+     match work {
+         .Inspect { page, selector, point, limit } => .Inspected(me.inspect(page, filled(selector), point, limit)?)
+         .Fonts { dir, query } => .Listed(doc.list_fonts(.Some(dir.clone()), query))
+@@ -420,10 +346,11 @@ needs { sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+             .Some(part) => (part.w, part.h)
+             .None => (page.viewport[0].to_f64(), page.viewport[1].to_f64())
+         }
+-        let is_big = size.0 * size.1 * scale.to_f64() * scale.to_f64() > BIG_SHOT_PIXELS.to_f64()
+-        if is_big { std.sync.Shared.with(w.crew, { c => c.big.acquire(1) }) }
++        let pixels = size.0 * size.1 * scale.to_f64() * scale.to_f64()
++        if pixels > shot.MAX_OUTPUT_PIXELS.to_f64() {
++            fail ServerError.bad_request("A picture of ${(pixels / 1_000_000.0).to_u64()} million pixels is too large here: at most ${shot.MAX_OUTPUT_PIXELS / 1_000_000} million. Pass a smaller scale, or a selector for a part of the page.")
++        }
+         let drawn: Result<render.ShotResult, render.RenderError> = try render.render_artboard_png(mut me.cache, me.docs[at].page, scale, crop)
+-        if is_big { std.sync.Shared.with(w.crew, { c => c.big.release(1) }) }
+         let picture = match move drawn {
+             .Ok(shot) => shot
+             .Err(why) => fail ServerError.internal("Rendering ${name_of(asked.path)} failed: $why")
+@@ -461,7 +388,7 @@ needs { sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+ priv fn ms_since(started: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - started).to_f64() / 1_000_000.0 }
+ 
+ fn DocWorker.export_pdf(mut me: DocWorker, pages: Vec<Page>, out_path: str, compression: pdf.PdfCompression, wanted: () -> bool) -> PdfOutput
+-needs { std.sys.Env, sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
++needs { sk.Lib, std.sys.Fs, std.sys.Clock } fails { ServerError } {
+     if pages.is_empty() { fail ServerError.bad_request("There are no artboards to export") }
+     let taken: Vec<CachedDoc> = []
+     let kept: Vec<bool> = []
+diff --git a/pkg/server/fonts.blood b/pkg/server/fonts.blood
+index fccddb3..4e87d30 100644
+--- a/pkg/server/fonts.blood
++++ b/pkg/server/fonts.blood
+@@ -300,7 +300,9 @@ needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Ta
+     }
+     for url in urls { validate_google_font_host(url)? }
+ 
+-    let fetched = std.tasks.for_n_bounded(urls.len(), MAX_CONCURRENT_DOWNLOADS) { i => fetch_font_file(urls[i], dir, "$slug-$i") }
++    // One after the other: a wasm module has one thread
++    let fetched: Vec<Result<str, ServerError>> = []
++    for i in 0..urls.len() { fetched.push(fetch_font_file(urls[i], dir, "$slug-$i")) }
+     let files: Vec<str> = []
+     for one in fetched {
+         match one {
+diff --git a/pkg/server/mirror.blood b/pkg/server/mirror.blood
+index 18f0242..87527ed 100644
+--- a/pkg/server/mirror.blood
++++ b/pkg/server/mirror.blood
+@@ -145,7 +145,7 @@ fn AppState.artboard_written(s: AppState, path: str, revision: str) needs { std.
+ }
+ 
+ fn AppState.handle_watch_event(s: AppState, event: watcher.WatchEvent)
+-needs { std.sys.Fs, std.sys.Clock, std.sys.Random, model.StoreListener } {
++needs { DocServices, std.sys.Random, model.StoreListener } {
+     match event {
+         .ArtboardChanged { path, revision } => {
+             s.worker.invalidate(path)
+diff --git a/pkg/server/op.blood b/pkg/server/op.blood
+index 04ceda0..c6fdd47 100644
+--- a/pkg/server/op.blood
++++ b/pkg/server/op.blood
+@@ -18,6 +18,7 @@ pub const OPERATIONS: [str; 39] = [
+ /// [[server.StoreEvents]] provide it.
+ pub bundle OpServices = {
+     model.StoreListener,
++    sk.Lib,
+     std.sys.Clock,
+     std.sys.Fs,
+     std.sys.Process,
+@@ -41,6 +42,8 @@ pub struct Caller {
+     pub board: Option<str> = .None
+     /// An agent was named in a way that cannot be read.
+     unreadable_agent: bool = false
++    /// A host that waits for the agent asks once more: the agent did nothing new.
++    again: bool = false
+ }
+ 
+ priv fn is_operation(op: str) -> bool {
+@@ -66,7 +69,7 @@ pub fn AppState.run(s: AppState, op: str, caller: Caller, body: [u8], live: () -
+     let hub = s.hub(project)
+     defer ProjectHub.release(move hub)
+     let ctx = Ctx { state: s, project, agent, hub }
+-    touch(ctx, op)
++    if !caller.again { touch(ctx, op) }
+     dispatch(ctx, op, move value, live)?
+ }
+ 
+@@ -140,7 +143,7 @@ priv fn dispatch(ctx: Ctx, op: str, move body: std.json.Value, live: () -> bool)
+         "mention.reply" => mention_reply(ctx, read_input("ReplyInput", move body)?)?
+         "mention.done" => mention_done(ctx, read_input("DoneInput", move body)?)?
+         "mention.wait" => mention_wait(ctx, read_input("WaitInput", move body)?, live)?
+-        "events.wait" => events_wait(ctx, read_input("EventsWaitInput", move body)?, live)?
++        "events.wait" => events_wait(ctx, read_input("EventsWaitInput", move body)?)?
+         "projects.list" => projects_list(ctx)?
+         "projects.create" => projects_create(ctx, read_input("ProjectCreateInput", move body)?)?
+         "file.read" => file_read(ctx, read_input("FileReadInput", move body)?)?
+diff --git a/pkg/server/ops_agents.blood b/pkg/server/ops_agents.blood
+index 26b5b57..fc64c52 100644
+--- a/pkg/server/ops_agents.blood
++++ b/pkg/server/ops_agents.blood
+@@ -93,7 +93,7 @@ priv fn point_of(input: Input) -> Option<(f64, f64)> fails { ServerError } {
+     fail ServerError.bad_request("Give both x and y (finite numbers)")
+ }
+ 
+-priv fn agent_cursor(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
++priv fn agent_cursor(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let agent = require_agent(ctx)?
+     let to = CursorMove { selector: input.text("selector"), status: Input.part<model.AgentStatus>(input, "status"), note: input.text("note") }
+     if point_of(input)? is .Some(p) { to.cursor = .Some(model.Point.new(p.0, p.1)) }
+@@ -108,7 +108,7 @@ priv fn agent_cursor(ctx: Ctx, input: Input, live: () -> bool) -> str needs { st
+ }
+ 
+ /// The middle of the card, or of the element `selector` as the card shows it.
+-priv fn centre_on(ctx: Ctx, card: model.Card, selector: Option<str>, live: () -> bool) -> model.Point needs { std.sys.Fs } {
++priv fn centre_on(ctx: Ctx, card: model.Card, selector: Option<str>, live: () -> bool) -> model.Point needs { DocServices } {
+     let middle = card.rect().center()
+     let .Some(wanted) = selector else { return middle }
+     let found: Result<Option<model.Point>, ServerError> = try {
+@@ -261,8 +261,6 @@ priv fn mention_done(ctx: Ctx, input: Input) -> str needs { OpServices } fails {
+     to_json(card)
+ }
+ 
+-priv fn wait_ms(input: Input) -> u64 { std.num.min(input.whole("seconds") ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS) * 1000 }
+-
+ priv fn mentions_answer(found: Vec<model.Mention>, timed_out: bool) -> str {
+     let out = Obj.new()
+     out.put("mentions", found)
+@@ -270,49 +268,23 @@ priv fn mentions_answer(found: Vec<model.Mention>, timed_out: bool) -> str {
+     out.finish()
+ }
+ 
+-/// Claims the agent's open mentions right away when there are any, else waits for a board save
+-/// that makes one. Once the caller is gone nothing is claimed for it any more.
+-priv fn mention_wait(ctx: Ctx, input: Input, live: () -> bool) -> str needs { OpServices } fails { ServerError } {
++/// Claims the agent's open mentions when there are any. A wasm module has one thread and a clock that stands still while it
++/// runs, so waiting for more is up to its host: once the caller is gone nothing is claimed for it.
++priv fn mention_wait(ctx: Ctx, _input: Input, live: () -> bool) -> str needs { OpServices } fails { ServerError } {
+     let agent = require_agent(ctx)?
+-    let deadline = std.sys.Clock.now() + wait_ms(input) * 1_000_000
+-    // Hung before the first look, so a mention written in between is not missed.
+-    let bell = ctx.hub.bell()
+-    defer Bell.close(move bell)
+-    let seen = ctx.hub.seq()
+-    loop {
+-        if !live() { return mentions_answer([], true) }
+-        let found = claim_mentions(ctx, agent)?
+-        if !found.is_empty() {
+-            ctx.hub.set_status(agent, .Idle)
+-            let board: Option<model.Board> = try ctx.state.store.get(ctx.project)
+-            if board is .Some(b) { if b.card(found[0].card_id) is .Some(card) { focus(ctx, card, .None) } }
+-            return mentions_answer(found, false)
+-        }
+-        // Only a board save can make a mention.
+-        loop {
+-            let saved = ctx.hub.last_save()
+-            if saved > seen {
+-                seen = saved
+-                break
+-            }
+-            let now = std.sys.Clock.now()
+-            if now >= deadline || ctx.state.is_shutting_down() || !live() {
+-                // Asked last: a board that closes just now is not to pass for time that is up.
+-                if ctx.state.is_closed() { fail closed_board(ctx.state.name()) }
+-                return mentions_answer([], true)
+-            }
+-            bell.wait(std.num.min(deadline - now, WAIT_SLICE_NS))
+-        }
+-    }
++    if !live() { return mentions_answer([], true) }
++    let found = claim_mentions(ctx, agent)?
++    if found.is_empty() { return mentions_answer([], true) }
++    ctx.hub.set_status(agent, .Idle)
++    let board: Option<model.Board> = try ctx.state.store.get(ctx.project)
++    if board is .Some(b) { if b.card(found[0].card_id) is .Some(card) { focus(ctx, card, .None) } }
++    mentions_answer(found, false)
+ }
+ 
+-priv fn events_wait(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Clock } fails { ServerError } {
++priv fn events_wait(ctx: Ctx, input: Input) -> str fails { ServerError } {
+     let types = input.texts("types") ?? []
+     let known: Vec<str> = []
+     for t in EVENT_TYPES { known.push(t.clone()) }
+     for t in types { if !known.contains(t) { fail ServerError.bad_request("Unknown event type `$t`: use ${std.text.join(known, ", ")}") } }
+-    let heard = ctx.hub.wait_events(input.whole("since"), types, wait_ms(input)) { => !ctx.state.is_shutting_down() && live() }
+-    if heard.is_none() && ctx.state.is_closed() { fail closed_board(ctx.state.name()) }
+-    let out = heard ?? EventWaitOutput { events: [], next: ctx.hub.seq(), timed_out: true }
+-    out.json()
++    ctx.hub.wait_events(input.whole("since"), types).json()
+ }
+diff --git a/pkg/server/ops_artboard.blood b/pkg/server/ops_artboard.blood
+index 70a0eeb..1d16384 100644
+--- a/pkg/server/ops_artboard.blood
++++ b/pkg/server/ops_artboard.blood
+@@ -240,7 +240,7 @@ priv fn artboard_duplicate(ctx: Ctx, input: Input) -> str needs { OpServices } f
+     out.finish()
+ }
+ 
+-priv fn artboard_tree(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
++priv fn artboard_tree(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let source = artboard(ctx, input.text("cardId") ?? "")?
+     let tree = ctx.state.worker.tree(source.page, input.whole("maxDepth"), live)?
+     focus(ctx, source.card, .None)
+@@ -251,7 +251,7 @@ priv fn artboard_tree(ctx: Ctx, input: Input, live: () -> bool) -> str needs { s
+ 
+ priv const STYLES_LEFT_OUT: str = "Computed styles are left out of a whole-artboard answer: pass a selector, or styles: true."
+ 
+-priv fn artboard_inspect(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
++priv fn artboard_inspect(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let at = point_of(input)?
+     let source = artboard(ctx, input.text("cardId") ?? "")?
+     let selector = input.text("selector")
+@@ -318,7 +318,7 @@ priv fn artboard_patch(ctx: Ctx, input: Input, live: () -> bool) -> str needs {
+     out.finish()
+ }
+ 
+-priv fn artboard_shot(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { ServerError } {
++priv fn artboard_shot(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let source = artboard(ctx, input.text("cardId") ?? "")?
+     let selector = input.text("selector")
+     let shot = ctx.state.worker.shot(source.page, selector, (input.real("scale") ?? 1.0).to_f32(), live)?
+@@ -364,7 +364,7 @@ priv fn deck_of(board: model.Board, folder: str, named: Vec<str>) -> Deck fails
+     deck
+ }
+ 
+-priv fn export_pdf(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs } fails { ServerError } {
++priv fn export_pdf(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let compression = parse_pdf_compression(input.text("compression"))?
+     let deck = deck_of(board_of(ctx)?, ctx.state.board_folder(ctx.project), input.texts("cardIds") ?? [])?
+     let path: str = join_path(join_path(project_dir(ctx.state.store, ctx.project)?, "export"), "${ctx.project}.pdf")
+diff --git a/pkg/server/ops_files.blood b/pkg/server/ops_files.blood
+index ec724a6..d8f89f1 100644
+--- a/pkg/server/ops_files.blood
++++ b/pkg/server/ops_files.blood
+@@ -8,7 +8,7 @@ priv const MAX_FONTS_LIMIT: u64 = 2000
+ /// Largest file read or written through `file.read` / `file.write` (20 MB).
+ priv const MAX_FILE_BYTES: u64 = 20_971_520
+ 
+-priv fn fonts_list(ctx: Ctx, input: Input, live: () -> bool) -> str needs { std.sys.Fs } fails { ServerError } {
++priv fn fonts_list(ctx: Ctx, input: Input, live: () -> bool) -> str needs { DocServices } fails { ServerError } {
+     let source = lower(filled(input.text("source")) ?? "all")
+     if source != "all" && source != "system" && source != "cached" { fail ServerError.bad_request("Unknown font source `$source`: use all, system or cached") }
+     let dir = fonts_dir(ctx.state.config.data_dir)
+diff --git a/pkg/server/package.blood b/pkg/server/package.blood
+index 9eb3363..24edc98 100644
+--- a/pkg/server/package.blood
++++ b/pkg/server/package.blood
+@@ -5,6 +5,7 @@ Package {
+     ffi: Ffi {}
+     deps: [
+         Dep { name: "doc", caps: [.Env, .Fs], allow_ffi: true }
++        Dep { name: "lone" }
+         Dep { name: "model" }
+         Dep { name: "pdf" }
+         Dep { name: "pix" }
+diff --git a/pkg/server/routes.blood b/pkg/server/routes.blood
+index 4ae92d2..4d0db2c 100644
+--- a/pkg/server/routes.blood
++++ b/pkg/server/routes.blood
+@@ -299,7 +299,7 @@ priv fn picture_of(card: model.Card) -> web.Response needs { std.sys.Fs } fails
+ /// `GET /render/{project}/{card_id}?rev=REVISION&scale=N`: the artboard as raw PNG bytes, with an
+ /// `ETag` and conditional 304 replies; of a picture card, the picture's own file.
+ priv fn render_artboard(state: AppState, said: str, card_id: str, request: web.Request, live: () -> bool) -> web.Response
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     let project = checked_name(said)?
+     let scale = asked_scale(request)?
+     let card = card_named(state.board(project)?, card_id)?
+@@ -336,7 +336,7 @@ priv fn has_tag(request: web.Request, etag: str) -> bool {
+ /// comma-separated `cardIds`) as a PDF download. `compression` is `original` (the default),
+ /// `lossless` or `share`.
+ priv fn export_project_pdf(state: AppState, said: str, filename: str, request: web.Request, live: () -> bool) -> web.Response
+-needs { std.sys.Fs, std.sys.Random } fails { ServerError } {
++needs { DocServices, std.sys.Random } fails { ServerError } {
+     let project = checked_name(said)?
+     if !is_safe_file_name(filename) || !lower(filename).ends_with(".pdf") { fail ServerError.bad_request("Invalid PDF export filename ${debug_str(filename)}") }
+     let compression = parse_pdf_compression(request.param("compression"))?
+diff --git a/pkg/server/worker.blood b/pkg/server/worker.blood
+index 34b8076..43e8c5e 100644
+--- a/pkg/server/worker.blood
++++ b/pkg/server/worker.blood
+@@ -10,15 +10,15 @@
+ namespace server
+ 
+ /// Most documents the first worker keeps loaded; the least recently used one goes beyond this.
+-pub const MAX_CACHED_DOCS: u64 = 48
++pub const MAX_CACHED_DOCS: u64 = 4
+ /// The same for the other workers, which are there for the moments when jobs wait.
+ pub const MAX_CACHED_DOCS_EXTRA: u64 = 12
+ /// Most encoded screenshots cached per worker.
+-pub const MAX_CACHED_SHOTS: u64 = 32
++pub const MAX_CACHED_SHOTS: u64 = 8
+ /// Most bytes of them. A single one larger than this is not kept.
+-pub const MAX_CACHED_SHOT_BYTES: u64 = 64 * 1024 * 1024
++pub const MAX_CACHED_SHOT_BYTES: u64 = 4 * 1024 * 1024
+ /// Most of them after some seconds without work.
+-priv const RESTED_SHOT_BYTES: u64 = 8 * 1024 * 1024
++priv const RESTED_SHOT_BYTES: u64 = 4 * 1024 * 1024
+ /// Most workers, on any computer.
+ pub const MAX_DOC_WORKERS: u64 = 4
+ /// A shot of more pixels waits for others that large: drawing one takes 4 bytes a pixel, up to 2 GB
+@@ -153,81 +153,36 @@ priv enum Outcome {
+     Failed(ServerError)
+ }
+ 
+-priv struct Reply {
+-    to: std.sync.Sink<Outcome>
+-    /// Raised when nobody waits for the answer any more.
+-    gone: std.tasks.CancelSource
+-}
+-
+-priv enum Job {
+-    /// `file` is the artboard it is about, or empty. `guard` learns of what a patch writes.
+-    Asked { work: Work, file: str, guard: Option<watcher.SelfWriteGuard>, reply: Reply }
+-    Told(Work)
+-}
+-
+-/// The queues of the workers, which every board of a server gives its jobs to. A handle: one of them
+-/// runs the workers with [[server.DocWorkers.run]], and every one ends in
+-/// [[server.DocWorkers.release]].
++/// Where every board of a server gives its jobs. A handle: every one ends in [[server.DocWorkers.release]].
+ pub struct DocWorkers {
+     priv crew: std.sync.Shared<Crew>
+-    /// The other ends of the queues.
+-    priv sinks: Vec<std.sync.Sink<Job>>
+     priv desk: std.sync.Shared<std.sync.Mutex<Desk>>
+     /// Once raised no job is begun, and an export ends at its next page.
+     priv halt: web.Stop
+ }
+ 
+ priv struct Crew {
+-    queues: Vec<std.sync.Channel<Job>>
+-    /// Held while a big shot is drawn.
+-    big: std.sync.Semaphore
++    /// The `std.hot` box of the one [[server.DocWorker]], or 0 before the first job.
++    hand: std.sync.Atomic<u64>
++}
++
++/// What a job needs: in wasm it is done on the spot by whoever asks for it.
++pub bundle DocServices = {
++    sk.Lib,
++    std.sys.Clock,
++    std.sys.Fs,
+ }
+ 
+ pub fn DocWorkers.new(count: u64) -> DocWorkers { DocWorkers.stopped_by(count, web.Stop.new()) }
+ 
+ /// Workers that halt with whatever else `stop` ends.
+ fn DocWorkers.stopped_by(count: u64, move stop: web.Stop) -> DocWorkers {
+-    let queues = Vec.new_linear<std.sync.Channel<Job>>()
+-    for _ in 0..std.num.max(count, 1) { queues.push_linear(std.sync.Channel.new(QUEUED_JOBS)) }
+-    let desk = std.sync.Shared.new_mutex(Desk.new(queues.len_linear()))
+-    let sinks = sinks_of(queues)
+-    DocWorkers { crew: std.sync.Shared.new(Crew { queues: move queues, big: std.sync.Semaphore.new(1) }), sinks, desk, halt: move stop }
+-}
+-
+-priv fn sinks_of(queues: Vec<std.sync.Channel<Job>>) -> Vec<std.sync.Sink<Job>> {
+-    let out = Vec.new_linear<std.sync.Sink<Job>>()
+-    for i in 0..queues.len_linear() { out.push_linear(queues[i].sink()) }
+-    out
++    let desk = std.sync.Shared.new_mutex(Desk.new(std.num.max(count, 1)))
++    DocWorkers { crew: std.sync.Shared.new(Crew { hand: std.sync.Atomic.new<u64>(0) }), desk, halt: move stop }
+ }
+ 
+ pub fn DocWorkers.share(w: DocWorkers) -> DocWorkers {
+-    DocWorkers { crew: w.crew.share(), sinks: std.sync.Shared.with(w.crew, { c => sinks_of(c.queues) }), desk: w.desk.share(), halt: w.halt.share() }
+-}
+-
+-/// Jobs waiting for `worker`.
+-fn DocWorkers.queued(w: DocWorkers, worker: u64) -> u64 { std.sync.Shared.with(w.crew, { c => c.queues[worker].len() }) }
+-
+-/// The next job of `worker`, waiting up to `ns` for it, or as long as it takes at `std.u64.MAX`:
+-/// then nothing looks at a clock meanwhile.
+-fn DocWorkers.next_job(w: DocWorkers, worker: u64, ns: u64) -> Result<Job, std.sync.RecvTimeoutError> {
+-    std.sync.Shared.with(w.crew, { c =>
+-        if ns < std.u64.MAX { return c.queues[worker].recv_timeout(ns) }
+-        match move (try c.queues[worker].recv()) {
+-            .Ok(job) => .Ok(move job)
+-            .Err(_) => .Err(.Closed)
+-        }
+-    })
+-}
+-
+-/// Queues `job` for `worker`; false when it has stopped.
+-priv fn DocWorkers.give(w: DocWorkers, worker: u64, move job: Job) -> bool {
+-    match move w.sinks[worker].send(move job) {
+-        .Ok(_) => true
+-        .Err(unsent) => {
+-            drop_unsent(move unsent)
+-            false
+-        }
+-    }
++    DocWorkers { crew: w.crew.share(), desk: w.desk.share(), halt: w.halt.share() }
+ }
+ 
+ /// How many workers to run here: a second one keeps pages coming while a long export runs, and more
+@@ -238,63 +193,28 @@ pub fn doc_worker_count() -> u64 needs { sk.Lib, std.os.Libc } {
+     std.num.min(std.num.clamp(std.os.cpu_count(), 2, MAX_DOC_WORKERS), fit)
+ }
+ 
+-/// Runs `count` workers until [[server.DocWorkers.shutdown]], the first on the calling task.
+-pub fn DocWorkers.run(w: DocWorkers, count: u64) needs { sk.Lib, std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+-    scope {
+-        let spares = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+-        let open = std.num.clamp(count, 1, w.sinks.len())
+-        for i in 1..open { spares.push_linear(fork { run_spare_worker(w, i) }) }
+-        w.at_desk { d => d.open = open }
+-        run_first_worker(w)
+-        Vec.drain_with(move spares, { move t => std.tasks.Task.join_ok(move t) })
+-    }
+-}
+-
+-fn DocWorkers.at_desk<R>(w: DocWorkers, body: (mut Desk) -> R) -> R { std.sync.Shared.with(w.desk, { m => m.with(body) }) }
+-
+ /// Workers that may have documents loaded.
+ fn DocWorkers.awake(w: DocWorkers) -> Vec<u64> {
+-    w.at_desk { d =>
++    lone.sure(std.sync.Shared.try_with_mutex(w.desk) { mut d =>
+         let out: Vec<u64> = []
+         for i in 0..d.awake.len() { if d.awake[i] { out.push(i) } }
+         out
+-    }
++    })
+ }
+ 
+-/// Ends every worker after the job it is doing. Those waiting for a queued one are told so.
+-pub fn DocWorkers.shutdown(w: DocWorkers) {
+-    w.halt.stop()
+-    std.sync.Shared.with(w.crew, { c => for i in 0..c.queues.len() { c.queues[i].close() } })
+-}
++/// Begins no job from now on, and ends an export at its next page.
++pub fn DocWorkers.shutdown(w: DocWorkers) { w.halt.stop() }
+ 
+ pub fn DocWorkers.release(move w: DocWorkers) {
+-    let DocWorkers { crew, sinks, desk, halt } = move w
+-    Vec.drain_with(move sinks, { move s => std.sync.Sink.release(move s) })
++    let DocWorkers { crew, desk, halt } = move w
+     std.sync.Shared.release_mutex(move desk)
+     halt.release()
+-    std.sync.Shared.release_with(move crew, { move c => drop_crew(move c) })
+-}
+-
+-priv fn drop_crew(move c: Crew) {
+-    let Crew { queues, big: _ } = move c
+-    Vec.drain_with(move queues, { move q => std.sync.Channel.close_drain(move q, { move job => drop_job(move job) }) })
+-}
+-
+-priv fn drop_job(move job: Job) {
+-    if move job is .Asked { work: _, file: _, guard, reply } {
+-        drop_guard(move guard)
+-        drop_reply(move reply)
+-    }
++    // What the box holds goes with the instance: freeing it takes `sk.Lib`, which nobody has here
++    std.sync.Shared.release(move crew)
+ }
+ 
+ priv fn drop_guard(move guard: Option<watcher.SelfWriteGuard>) { if move guard is .Some(g) { g.release() } }
+ 
+-priv fn drop_reply(move r: Reply) {
+-    let Reply { to, gone } = move r
+-    std.sync.Sink.release(move to)
+-    std.tasks.CancelSource.close(move gone)
+-}
+-
+ priv fn stopped() -> ServerError { ServerError.internal("The document worker has stopped") }
+ 
+ /// How often a request looks whether its caller is still there.
+@@ -305,51 +225,45 @@ priv const PATCH_GRACE_NS: u64 = 1_000_000_000
+ 
+ /// Gives `work`, about the artboard `file` or none, to a worker and waits for the answer. When `live` turns false the job is
+ /// skipped if it has not begun, and this fails: the caller has gone or the server is stopping.
+-priv fn DocWorkers.ask(w: DocWorkers, file: str, move work: Work, live: () -> bool) -> Outcome fails { ServerError } {
+-    w.ask_at(w.at_desk { d => d.place(file) }, file, move work, .None, live)?
+-}
+-
+-priv fn DocWorkers.ask_at(w: DocWorkers, worker: u64, file: str, move work: Work, move guard: Option<watcher.SelfWriteGuard>, live: () -> bool) -> Outcome fails { ServerError } {
+-    let answer: std.sync.Channel<Outcome> = std.sync.Channel.new(1)
+-    defer std.sync.Channel.release(move answer)
+-    let gone = std.tasks.CancelSource.new()
+-    defer std.tasks.CancelSource.close(move gone)
+-    let writes = work is .Patch { .. }
+-    if !w.give(worker, Job.Asked { work: move work, file: file.clone(), guard: move guard, reply: Reply { to: answer.sink(), gone: gone.share() } }) { fail stopped() }
+-    let patience = ASK_SLICE_NS
+-    loop {
+-        match move answer.recv_timeout(patience) {
+-            .Ok(outcome) => {
+-                if outcome is .Failed(why) { fail why.clone() }
+-                return move outcome
+-            }
+-            .Err(why) => {
+-                if why is .Closed || gone.is_cancelled() { fail stopped() }
+-                if !live() {
+-                    gone.cancel()
+-                    if !writes { fail stopped() }
+-                    patience = PATCH_GRACE_NS
+-                }
+-            }
+-        }
++priv fn DocWorkers.ask(w: DocWorkers, file: str, move work: Work, live: () -> bool) -> Outcome needs { DocServices } fails { ServerError } {
++    w.ask_at(lone.sure(std.sync.Shared.try_with_mutex(w.desk) { mut d => d.place(file) }), file, move work, .None, live)?
++}
++
++priv fn DocWorkers.ask_at(w: DocWorkers, worker: u64, file: str, move work: Work, move guard: Option<watcher.SelfWriteGuard>, live: () -> bool) -> Outcome needs { DocServices } fails { ServerError } {
++    let outcome = w.do_now(work, guard, live)
++    drop_guard(move guard)
++    lone.sure(std.sync.Shared.try_with_mutex(w.desk) { mut d => d.done(worker, file) })
++    match move outcome {
++        .Some(.Failed(why)) => fail why.clone()
++        .Some(done) => move done
++        .None => fail stopped()
+     }
+ }
+ 
+-priv fn drop_unsent(move unsent: std.sync.SendError<Job>) {
+-    match move unsent {
+-        .Full { item } => drop_job(move item)
+-        .Closed { item } => drop_job(move item)
++/// Does the job here and now on the one worker there is, whose documents stay for the next. wasm has one thread, so a queue
++/// would never be read. Nothing when the worker cannot be had.
++priv fn DocWorkers.do_now(w: DocWorkers, work: Work, guard: Option<watcher.SelfWriteGuard>, live: () -> bool) -> Option<Outcome> needs { DocServices } {
++    let raw = std.sync.Shared.with(w.crew, { c => c.hand.load(std.sync.Ordering.SeqCst) })
++    if raw == 0 {
++        raw = std.hot.try_box_new<DocWorker>(DocWorker.new(MAX_CACHED_DOCS)) catch { _ => return .None }
++        std.sync.Shared.with(w.crew, { c => c.hand.store(raw, std.sync.Ordering.SeqCst) })
+     }
++    let .Some(me) = move std.hot.try_box_take<DocWorker>(raw) else { return .None }
++    let outcome = me.perform_for(guard, work, w, live)
++    std.hot.box_put<DocWorker>(raw, move me)
++    .Some(move outcome)
+ }
+ 
+-priv fn DocWorkers.tell(w: DocWorkers, worker: u64, move work: Work) {
+-    let _ = w.give(worker, Job.Told(move work))
++priv fn DocWorkers.tell(w: DocWorkers, _worker: u64, move work: Work) needs { DocServices } {
++    let nobody: Option<watcher.SelfWriteGuard> = .None
++    let _ = w.do_now(work, nobody, { => true })
++    drop_guard(move nobody)
+ }
+ 
+ /// Elements of the artboard: all of them, those matching `selector`, or the stack under `point`
+ /// (artboard CSS px), at most `limit`.
+ pub fn DocWorkers.inspect(w: DocWorkers, page: Page, selector: Option<str>, point: Option<(f64, f64)>, limit: Option<u64>, live: () -> bool) -> InspectOutput
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     let work = Work.Inspect { page: page.clone(), selector: selector.clone(), point, limit }
+     match move w.ask(resolved_or_same(page.path), move work, live)? {
+         .Inspected(out) => out
+@@ -359,7 +273,7 @@ needs { std.sys.Fs } fails { ServerError } {
+ 
+ /// Compact indented hierarchy of the artboard.
+ pub fn DocWorkers.tree(w: DocWorkers, page: Page, max_depth: Option<u64>, live: () -> bool) -> TreeOutput
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     match move w.ask(resolved_or_same(page.path), Work.Tree { page: page.clone(), max_depth }, live)? {
+         .Outlined(out) => out
+         _ => fail stopped()
+@@ -368,7 +282,7 @@ needs { std.sys.Fs } fails { ServerError } {
+ 
+ /// The laid out element matching `selector`, if any.
+ pub fn DocWorkers.element(w: DocWorkers, page: Page, selector: str, live: () -> bool) -> Option<model.ElementHit>
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     match move w.ask(resolved_or_same(page.path), Work.Element { page: page.clone(), selector: selector.clone() }, live)? {
+         .Found(out) => out
+         _ => fail stopped()
+@@ -379,10 +293,10 @@ needs { std.sys.Fs } fails { ServerError } {
+ /// `expected_revision` is stale. Marks `guard` before the atomic write, so the watcher of that board
+ /// does not echo the change.
+ pub fn DocWorkers.patch(w: DocWorkers, guard: watcher.SelfWriteGuard, page: Page, move patch: src.StylePatch, expected_revision: Option<str>, live: () -> bool) -> PatchOutput
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     let work = Work.Patch { page: page.clone(), patch, expected_revision: expected_revision.clone() }
+     let file = resolved_or_same(page.path)
+-    match move w.ask_at(w.at_desk { d => d.place(file) }, file, move work, .Some(guard.share()), live)? {
++    match move w.ask_at(lone.sure(std.sync.Shared.try_with_mutex(w.desk) { mut d => d.place(file) }), file, move work, .Some(guard.share()), live)? {
+         .Patched(out) => out
+         _ => fail stopped()
+     }
+@@ -390,7 +304,7 @@ needs { std.sys.Fs } fails { ServerError } {
+ 
+ /// PNG of the artboard, cropped to `selector` when given.
+ pub fn DocWorkers.shot(w: DocWorkers, page: Page, selector: Option<str>, scale: f32, live: () -> bool) -> ShotOutput
+-needs { std.sys.Fs } fails { ServerError } {
++needs { DocServices } fails { ServerError } {
+     match move w.ask(resolved_or_same(page.path), Work.Shot { page: page.clone(), selector: selector.clone(), scale }, live)? {
+         .Shot(out) => out
+         _ => fail stopped()
+@@ -398,7 +312,7 @@ needs { std.sys.Fs } fails { ServerError } {
+ }
+ 
+ /// One vector PDF page per item, in order.
+-pub fn DocWorkers.export_pdf(w: DocWorkers, pages: Vec<Page>, out_path: str, compression: pdf.PdfCompression, live: () -> bool) -> PdfOutput fails { ServerError } {
++pub fn DocWorkers.export_pdf(w: DocWorkers, pages: Vec<Page>, out_path: str, compression: pdf.PdfCompression, live: () -> bool) -> PdfOutput needs { DocServices } fails { ServerError } {
+     match move w.ask("", Work.ExportPdf { pages: pages.clone(), out_path: out_path.clone(), compression }, live)? {
+         .Exported(out) => out
+         _ => fail stopped()
+@@ -406,7 +320,7 @@ pub fn DocWorkers.export_pdf(w: DocWorkers, pages: Vec<Page>, out_path: str, com
+ }
+ 
+ /// The font families whose name has `query` in it: the system's and those installed under `dir`.
+-pub fn DocWorkers.fonts(w: DocWorkers, dir: str, query: Option<str>, live: () -> bool) -> Vec<doc.FontFamilyInfo> fails { ServerError } {
++pub fn DocWorkers.fonts(w: DocWorkers, dir: str, query: Option<str>, live: () -> bool) -> Vec<doc.FontFamilyInfo> needs { DocServices } fails { ServerError } {
+     match move w.ask("", Work.Fonts { dir: dir.clone(), query: query.clone() }, live)? {
+         .Listed(out) => out
+         _ => fail stopped()
+@@ -414,23 +328,23 @@ pub fn DocWorkers.fonts(w: DocWorkers, dir: str, query: Option<str>, live: () ->
+ }
+ 
+ /// Preloads up to `MAX_WARM_DOCS` documents in the background.
+-pub fn DocWorkers.warm(w: DocWorkers, pages: Vec<Page>) {
++pub fn DocWorkers.warm(w: DocWorkers, pages: Vec<Page>) needs { DocServices } {
+     if !pages.is_empty() { w.tell(0, Work.Warm(pages.slice(0, std.num.min(pages.len(), MAX_WARM_DOCS)))) }
+ }
+ 
+ /// Drops every cached document and screenshot backed by or depending on `path`.
+-pub fn DocWorkers.invalidate(w: DocWorkers, path: str) { for i in w.awake() { w.tell(i, Work.Invalidate(path.clone())) } }
++pub fn DocWorkers.invalidate(w: DocWorkers, path: str) needs { DocServices } { for i in w.awake() { w.tell(i, Work.Invalidate(path.clone())) } }
+ 
+ /// Drops everything loaded for the board in `folder`.
+-fn DocWorkers.leave(w: DocWorkers, folder: str) { for i in w.awake() { w.tell(i, Work.Leave(folder.clone())) } }
++fn DocWorkers.leave(w: DocWorkers, folder: str) needs { DocServices } { for i in w.awake() { w.tell(i, Work.Leave(folder.clone())) } }
+ 
+-pub fn DocWorkers.invalidate_all(w: DocWorkers) { for i in w.awake() { w.tell(i, Work.InvalidateAll) } }
++pub fn DocWorkers.invalidate_all(w: DocWorkers) needs { DocServices } { for i in w.awake() { w.tell(i, Work.InvalidateAll) } }
+ 
+ /// Loaded documents over all workers.
+-pub fn DocWorkers.cached_docs(w: DocWorkers) -> u64 fails { ServerError } {
++pub fn DocWorkers.cached_docs(w: DocWorkers) -> u64 needs { DocServices } fails { ServerError } {
+     let total: u64 = 0
+     for i in w.awake() {
+-        w.at_desk { d => d.waiting[i] += 1 }
++        lone.sure(std.sync.Shared.try_with_mutex(w.desk) { mut d => d.waiting[i] += 1 })
+         if w.ask_at(i, "", Work.Count, .None, { => true })? is .Counted(n) { total += n }
+     }
+     total

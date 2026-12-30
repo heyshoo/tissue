@@ -1,0 +1,248 @@
+/// One board between calls: what `ABI.md` promises.
+namespace napkin_wasm
+
+/// Of the eight numbers of `sk.shared`, the last: `txt` and `shot` have others. It says where the board is, as Blood has no
+/// variables that outlive a call.
+priv const BOARD: i32 = 7
+
+priv struct Board {
+    state: server.AppState
+    files: Files
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Config {
+    data_dir: str
+    workspace_dir: Option<str> = .None
+    project: Option<str> = .None
+    hub: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Asker {
+    project: Option<str> = .None
+    agent: Option<str> = .None
+    board: Option<str> = .None
+    unreadable_agent: bool = false
+    again: bool = false
+}
+
+priv bundle Services = {
+    Host,
+    sk.Lib,
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+    std.tasks.Tasks,
+}
+
+priv const JSON: str = "{\"content-type\":\"application/json\"}"
+
+priv fn text(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+priv fn reply_json(status: u32, body: str) needs { Host } { Host.reply(status, JSON, body) }
+priv fn refuse(why: str) needs { Host } {
+    let body = "{\"error\":"
+    web.push_json_string(mut body, why)
+    body.push("}")
+    reply_json(500, body)
+}
+
+/// Takes the board out of its box. Nothing when none is open.
+priv fn take() -> Option<Board> needs { sk.Lib } {
+    let raw = sk.shared(BOARD, 0)
+    if raw == 0 { .None } else { std.hot.try_box_take<Board>(raw) }
+}
+priv fn put_back(move b: Board) needs { sk.Lib } { std.hot.box_put<Board>(sk.shared(BOARD, 0), move b) }
+
+priv fn Board.close(move b: Board) {
+    let Board { state, files } = move b
+    state.release()
+    files.release()
+}
+
+/// Tells the board what the call wrote.
+priv fn after(b: Board) needs { Services } {
+    b.files.settle() catch { why => Host.log("a temporary file was lost: $why") }
+    provide { model.StoreListener = server.StoreEvents(b.state.collab) } { b.state.files_changed(b.files.take_changed(), false) }
+}
+
+priv struct NotOpened { why: str }
+
+// ----- opening --------------------------------------------------------------------------
+
+@export("nw_open")
+pub fn nw_open(config: [u8]) -> i32 {
+    provide { Host, sk.Lib, HostClock, HostEnv, HostRandom, std.tasks.Tasks.Deterministic, std.sys.Fs = HostFs } {
+        if sk.shared(BOARD, 0) != 0 {
+            Host.log("nw_open: a board is open already")
+            return 0
+        }
+        let files = Files.new()
+        let opened: Result<server.AppState, NotOpened> = provide { std.sys.Fs = BoardFs(files) } { provide { HostProcess } { try open_board(text(config)) } }
+        match move opened {
+            .Ok(state) => {
+                let b = Board { state: move state, files: move files }
+                match std.hot.try_box_new<Board>(move b) {
+                    .Ok(raw) => {
+                        let _ = sk.shared(BOARD, raw)
+                        1
+                    }
+                    .Err(b) => {
+                        (move b).close()
+                        Host.log("nw_open: no place to keep the board")
+                        0
+                    }
+                }
+            }
+            .Err(why) => {
+                files.release()
+                Host.log("nw_open: ${why.why}")
+                0
+            }
+        }
+    }
+}
+
+priv fn open_board(said: str) -> server.AppState needs { Services } fails { NotOpened } {
+    let config: Config = std.json.decode<Config>(said) catch { why => fail NotOpened { why: "the config cannot be read: $why" } }
+    doc.note_font_dirs()
+    let state = server.open_embedded(server.ServerConfig {
+        data_dir: config.data_dir.clone(), workspace_dir: config.workspace_dir.clone(), default_project: config.project ?? "default",
+    }) catch { why => fail NotOpened { why: "$why" } }
+    let ready: Result<(), server.ServerError> = try {
+        if config.hub is .Some(hub) { state.restore(hub)? }
+        // After the events: a page that came while nobody looked gives a new one
+        provide { model.StoreListener = server.StoreEvents(state.collab) } { state.mirror_folder()? }
+    }
+    if ready is .Err(why) {
+        state.release()
+        fail NotOpened { why: "$why" }
+    }
+    state
+}
+
+// ----- calls ----------------------------------------------------------------------------
+
+@export("nw_handle")
+pub fn nw_handle(op: [u8], caller: [u8], body: [u8]) {
+    provide { Host, sk.Lib, HostClock, HostEnv, HostRandom, std.tasks.Tasks.Deterministic, std.sys.Fs = HostFs } {
+        let .Some(b) = move take() else { return refuse("no board is open") }
+        provide { std.sys.Fs = BoardFs(b.files) } { provide { HostProcess } { handle(b, text(op), text(caller), body) } }
+        put_back(move b)
+    }
+}
+
+priv fn handle(b: Board, op: str, caller: str, body: [u8]) needs { Services } {
+    let asker: Asker = std.json.decode<Asker>(caller) catch { why => return refuse("the caller cannot be read: $why") }
+    let who = server.caller(asker.project, asker.agent, asker.board, asker.unreadable_agent, asker.again)
+    let outcome: Result<str, server.ServerError> = provide { model.StoreListener = server.StoreEvents(b.state.collab) } { try b.state.run(op, who, body, { => true }) }
+    after(b)
+    let headers = "{\"content-type\":\"application/json\",\"x-canvas-board\":\"${b.state.id}\"}"
+    match outcome {
+        .Ok(answer) => Host.reply(200, headers, answer)
+        .Err(why) => Host.reply(why.status().to_u32(), headers, why.body())
+    }
+}
+
+@export("nw_get")
+pub fn nw_get(kind: [u8], project: [u8], name: [u8], query: [u8]) {
+    provide { Host, sk.Lib, HostClock, HostEnv, HostRandom, std.tasks.Tasks.Deterministic, std.sys.Fs = HostFs } {
+        let .Some(b) = move take() else { return refuse("no board is open") }
+        provide { std.sys.Fs = BoardFs(b.files) } { provide { HostProcess } { get(b, text(kind), text(project), text(name), text(query)) } }
+        put_back(move b)
+    }
+}
+
+priv fn get(b: Board, kind: str, project: str, name: str, query: str) needs { Services } {
+    let given: Map<str, str> = std.json.decode<Map<str, str>>(query) catch { why => return refuse("the query cannot be read: $why") }
+    let pairs = ""
+    for key in given.keys() {
+        if key == "ifNoneMatch" { continue }
+        if !pairs.is_empty() { pairs.push("&") }
+        pairs.push("${encoded(key)}=${encoded(given.lookup(key) ?? "")}")
+    }
+    let response = b.state.get(kind, project, name, pairs, given.lookup("ifNoneMatch"))
+    after(b)
+    let headers = "{"
+    for h in response.headers {
+        if headers.len() > 1 { headers.push(",") }
+        web.push_json_string(mut headers, h.name)
+        headers.push(":")
+        web.push_json_string(mut headers, h.value)
+    }
+    headers.push("}")
+    Host.reply(response.status.to_u32(), headers, response.body.view_of())
+}
+
+priv fn encoded(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        out.push_byte('%')
+        for half in [b >> 4, b & 15] { out.push_byte(if half < 10 { '0' + half } else { 'A' + (half - 10) }) }
+    }
+    out.to_str() ?? ""
+}
+
+@export("nw_events")
+pub fn nw_events(project: [u8], since: f64) {
+    provide { Host, sk.Lib, HostClock, HostFs } {
+        let .Some(b) = move take() else { return refuse("no board is open") }
+        let said = text(project)
+        let from: Option<u64> = if since >= 0.0 { .Some(since.to_u64()) } else { .None }
+        let answer: Result<str, server.ServerError> = try b.state.events_json(if said.is_empty() { .None } else { .Some(said) }, from)
+        match answer {
+            .Ok(events) => reply_json(200, events)
+            .Err(why) => reply_json(why.status().to_u32(), why.body())
+        }
+        put_back(move b)
+    }
+}
+
+@export("nw_dump")
+pub fn nw_dump() {
+    provide { Host, sk.Lib } {
+        let .Some(b) = move take() else { return refuse("no board is open") }
+        reply_json(200, b.state.dump())
+        put_back(move b)
+    }
+}
+
+/// -1 when no board is open.
+@export("nw_maintain")
+pub fn nw_maintain() -> f64 {
+    provide { Host, sk.Lib, HostClock } {
+        let .Some(b) = move take() else { return -1.0 }
+        let next = b.state.maintain()
+        put_back(move b)
+        next.to_f64()
+    }
+}
+
+/// An agent went on to another board. 1, or 0 when no board is open.
+@export("nw_leave")
+pub fn nw_leave(project: [u8], agent: [u8]) -> i32 {
+    provide { Host, sk.Lib, HostClock } {
+        let .Some(b) = move take() else { return 0 }
+        b.state.leave(text(project), text(agent))
+        put_back(move b)
+        1
+    }
+}
+
+@export("nw_files_changed")
+pub fn nw_files_changed(paths: [u8]) -> i32 {
+    provide { Host, sk.Lib, HostClock, HostEnv, HostRandom, std.tasks.Tasks.Deterministic, std.sys.Fs = HostFs } {
+        let .Ok(list) = try std.json.decode<Vec<str>>(text(paths)) else { return 0 }
+        let .Some(b) = move take() else { return 0 }
+        provide { std.sys.Fs = BoardFs(b.files) } { provide { HostProcess } {
+            provide { model.StoreListener = server.StoreEvents(b.state.collab) } { b.state.files_changed(list, true) }
+        } }
+        put_back(move b)
+        1
+    }
+}

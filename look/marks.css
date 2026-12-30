@@ -1,0 +1,27 @@
+/* The selection box, and the bar for several cards. */
+[data-look="new"] .lk-box { position: fixed; z-index: 30; border: 1.5px solid var(--lk-you); border-radius: 2px; background: color-mix(in srgb, var(--lk-you) 10%, transparent); pointer-events: none }
+[data-look="new"] .lk-count { padding: 0 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums }
+[data-look="new"] .lk-b[hidden] { display: none }
+@media (max-width: 520px) {
+  [data-look="new"] .lk-count { padding: 0 4px 0 14px }
+  [data-look="new"] .lk-count > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+}
+
+/* ----- Download: what comes ----- */
+[data-look="new"] .lk-get { display: inline-flex; align-items: center; flex: none; gap: 4px }
+[data-look="new"] .lk-get-face { position: relative; flex: none; width: 20px; height: 20px }
+[data-look="new"] .lk-get-face > * { position: absolute; inset: 0; opacity: 0; scale: .25; filter: blur(4px); transition: opacity .15s cubic-bezier(.2, 0, 0, 1), scale .15s cubic-bezier(.2, 0, 0, 1), filter .15s cubic-bezier(.2, 0, 0, 1) }
+[data-look="new"] .lk-get .lk-b:not([data-now]) .lk-get-face > :nth-child(1), [data-look="new"] .lk-get [data-now="making"] .lk-get-face > :nth-child(3), [data-look="new"] .lk-get [data-now="made"] .lk-get-face > :nth-child(4) { opacity: 1; scale: 1; filter: none }
+[data-look="new"] .lk-get-ring { box-sizing: border-box; border: 2px solid var(--lk-edge); border-top-color: var(--lk-ink); border-radius: 50%; animation: lk-turn .8s linear infinite paused }
+[data-look="new"] .lk-get [data-now="making"] .lk-get-ring { animation-play-state: running }
+[data-look="new"] #lk-bar .lk-get .lk-b[data-now] { opacity: 1; color: var(--lk-ink) }
+@media (hover: hover) {
+  [data-look="new"] .lk-get .lk-b:not([data-now]):not([aria-disabled="true"]):hover .lk-get-face > :nth-child(1) { opacity: 0; scale: .25; filter: blur(4px) }
+  [data-look="new"] .lk-get .lk-b:not([data-now]):not([aria-disabled="true"]):hover .lk-get-face > :nth-child(2) { opacity: 1; scale: 1; filter: none }
+}
+@media (prefers-reduced-motion: reduce) { [data-look="new"] .lk-get-face > * { transition: none } }
+
+/* ----- a name that is being typed ----- */
+[data-look="new"] .card-title-strip.is-naming { overflow: visible; max-width: none !important }
+[data-look="new"] .is-naming .card-title-text { display: none }
+[data-look="new"] .lk-naming { flex: none; min-width: 2em; margin: -3px -6px; padding: 3px 6px; border-radius: 7px; outline: 0; background: var(--lk-face); box-shadow: 0 0 0 2px var(--lk-you); color: var(--lk-ink); font-size: 13px; font-weight: 600; white-space: pre; cursor: text; -webkit-user-select: text; user-select: text; touch-action: manipulation }

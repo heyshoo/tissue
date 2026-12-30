@@ -1,0 +1,91 @@
+diff --git a/pkg/server/web/app.js b/pkg/server/web/app.js
+index 923e961..7314ad3 100644
+--- a/pkg/server/web/app.js
++++ b/pkg/server/web/app.js
+@@ -1823,7 +1823,7 @@
+     if (!ready) {
+       old.dataset.failedUrl = url;
+       old.dataset.failedAt = String(Date.now());
+-      showArtboardError(old, frame, card.id, url);
++      pictureFailed(old, frame, card.id, key, url);
+       return;
+     }
+     clearArtboardError(frame);
+@@ -2073,6 +2073,7 @@
+     if (forceReload) {
+       delete img.dataset.key;
+       delete img.dataset.failedUrl;
++      delete img.dataset.triedUrl;
+       for (const scale of PICTURE_SCALES) for (const had of [state.picturesHad, state.picturesKept]) had.delete(artboardRenderUrl(card, scale));
+     }
+     if (!img.dataset.currentUrl) {
+@@ -2084,9 +2085,35 @@
+     askPictures();
+   }
+ 
++  // Most failures pass by themselves: a heavy page took all of the board's memory for a moment. So what is shown stays, and the
++  // same picture is asked for again, before anybody hears of it.
++  const PICTURE_WAITS_MS = [1000, 4000, 15000];
++
++  async function pictureFailed(img, frame, cardId, key, url) {
++    const tries = img.dataset.triedUrl === url ? Number(img.dataset.tries) : 0;
++    frame.classList.toggle("is-loading", !img.dataset.currentUrl && !frame.classList.contains("has-preview"));
++    // An <img> cannot say why it failed; ask the same URL for the server's reason.
++    const res = await fetch(url, { credentials: "same-origin", headers: buildHeaders() }).catch(() => null);
++    const body = res && !res.ok ? await res.json().catch(() => null) : null;
++    const card = getCard(cardId);
++    if (!img.isConnected || img.dataset.failedUrl !== url || !card || artboardRenderUrl(card, "") !== key) return; // or the design is another one by now
++    const held = holdPictures(res);
++    const lasting = res && !res.ok && res.status < 500;
++    if (!held && (lasting || tries >= PICTURE_WAITS_MS.length)) {
++      frame.classList.remove("is-loading");
++      showArtboardError(img, frame, cardId, res ? body : { error: "The server could not be reached." });
++      return;
++    }
++    Object.assign(img.dataset, { triedUrl: url, tries: held ? tries : tries + 1 });
++    setTimeout(() => {
++      if (img.dataset.failedUrl === url) delete img.dataset.failedUrl;
++      askPictures();
++    }, held || res?.ok ? 0 : PICTURE_WAITS_MS[tries]);
++  }
++
+   // An artboard that could not be rendered says so on the card, with the server's reason and a
+   // Retry. If an older picture is on screen it stays, under a note that it is out of date.
+-  function showArtboardError(img, frame, cardId, url) {
++  function showArtboardError(img, frame, cardId, body) {
+     let box = frame.querySelector(".artboard-error");
+     if (!box) {
+       box = document.createElement("div");
+@@ -2113,31 +2140,7 @@
+       ? "Could not refresh this artboard"
+       : "Could not render this artboard";
+     const detail = box.querySelector(".artboard-error-detail");
+-    detail.textContent = "";
+-    // An <img> cannot say why it failed; ask the same URL for the server's reason.
+-    fetch(url, { credentials: "same-origin", headers: buildHeaders() })
+-      .then((res) => {
+-        if (img.dataset.failedUrl === url && holdPictures(res)) {
+-          // Nothing is wrong with the card.
+-          delete img.dataset.failedUrl;
+-          clearArtboardError(frame);
+-          frame.classList.toggle("is-loading", !img.dataset.currentUrl && !frame.classList.contains("has-preview"));
+-        }
+-        return res.ok ? null : res.json().catch(() => null);
+-      })
+-      .then((body) => {
+-        if (!box.isConnected || img.dataset.failedUrl !== url) return;
+-        if (body && body.error) {
+-          detail.textContent = body.code === "permission_denied"
+-            ? `${body.error} Access to the file was refused.`
+-            : body.error;
+-        }
+-      })
+-      .catch(() => {
+-        if (box.isConnected && img.dataset.failedUrl === url) {
+-          detail.textContent = "The server could not be reached.";
+-        }
+-      });
++    detail.textContent = !body || !body.error ? "" : body.code === "permission_denied" ? `${body.error} Access to the file was refused.` : body.error;
+   }
+ 
+   function clearArtboardError(frame) {
